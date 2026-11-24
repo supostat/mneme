@@ -2,7 +2,7 @@ import type { WORKFLOW_STALE_REASONS } from "../event-schema";
 import type { StepDefinition } from "./failure-policy";
 import type { GateReport } from "./gate-runner";
 import type { PhaseDocument } from "./phase-document";
-import type { RunDefinition, StepResult } from "./reducer";
+import type { FinishedRunStatus, RunDefinition, StepResult } from "./reducer";
 import type { RunRetrievalConfig } from "./run-events";
 
 // Producer-side serialization of workflow run events. Payloads NEVER carry a "type" key — the event
@@ -127,6 +127,10 @@ export function runMarkedStalePayload(runId: string, branch: string): Record<str
 
 export function runAbandonedPayload(runId: string, branch: string, reason: string): Record<string, unknown> {
   return { run_id: runId, branch, reason };
+}
+
+export function runFinishedPayload(runId: string, branch: string, status: FinishedRunStatus): Record<string, unknown> {
+  return { run_id: runId, branch, status };
 }
 
 function definitionToPayload(

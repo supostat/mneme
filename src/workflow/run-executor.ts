@@ -10,12 +10,12 @@ import { applyStepResult } from "./reducer";
 import type { ExecuteStepDirective, HarvestDirective, StepResult } from "./reducer";
 import { pendingDirectiveOf, phaseOf } from "./run-events";
 import type { FailedGatesRecord, InconclusiveGateRecord, ReadableRun } from "./run-events";
-import { stepAppliedPayload } from "./run-payloads";
+import { runFinishedPayload, stepAppliedPayload } from "./run-payloads";
 import type { StepApplication, UsedNoteRef } from "./run-payloads";
 import { assertDeclaredNotesInBundle } from "./used-notes";
 
 // The mechanical side of the live executor: each function advances the in-memory run through
-// applyStepResult and appends the matching workflow_step_applied event, returning the response
+// recordStep, which applies the step and appends its events in one call, returning the response
 // sections it produced. The policy side (echo idempotency, vote placement, branch scope) stays in
 // mcp-tools.ts.
 
@@ -36,11 +36,9 @@ export async function runEngineSteps(deps: StagingDeps, active: ReadableRun): Pr
     });
     const result: StepResult = { kind: "recall", phaseId: directive.phaseId };
     const bundleNotes = bundle.notes.map((note) => ({ id: note.id, type: String(note.type) }));
-    active.run = applyStepResult(active.run, active.definition, result);
     // The composition is recorded HERE, at the moment it was compiled: it is what a later harvest's
     // usage declaration is checked against, and it must survive into a fresh session's fold.
-    active.bundleNotesByPhase[directive.phaseId] = bundleNotes;
-    appendStepApplied(deps, active, {
+    recordStep(deps, active, {
       result,
       attempt: null,
       gates: null,
@@ -51,6 +49,7 @@ export async function runEngineSteps(deps: StagingDeps, active: ReadableRun): Pr
       gap: bundle.gap,
       stagedNotes: null,
     });
+    active.bundleNotesByPhase[directive.phaseId] = bundleNotes;
     sections.push(`Recall bundle for phase "${directive.phaseId}":\n${formatRecallBundle(bundle)}`);
     directive = pendingDirectiveOf(active);
   }
@@ -68,10 +67,9 @@ export async function applyGatedFinalStep(
   const phase = phaseOf(active.definition, pending.phaseId);
   const report = await runPhaseGates(phase.doneWhen, { projectRoot: deps.projectRoot, agentVotes });
   const result = stepResultFromGateReport(pending.phaseId, pending.stepId, report);
+  // The effect reads the re-run counter BEFORE the step applies; the gate history absorbs it after.
   const effect = stepEffectOf(result.outcome, active.run.inconclusiveGateRuns);
-  active.run = applyStepResult(active.run, active.definition, result);
-  absorbGateEffect(active, pending, report, effect);
-  appendStepApplied(deps, active, {
+  recordStep(deps, active, {
     result,
     attempt: pending.attempt,
     gates: report,
@@ -82,6 +80,7 @@ export async function applyGatedFinalStep(
     gap: null,
     stagedNotes: null,
   });
+  absorbGateEffect(active, pending, report, effect);
   const gateLabel = `${pending.phaseId}/${pending.stepId} (attempt ${pending.attempt})`;
   const verdictLines = [
     `Gate verdict for ${gateLabel}: ${verdictWordOf(effect)}`,
@@ -200,8 +199,7 @@ export async function applyHarvest(
     outcome.outcome === "noop" ? [{ nearestId: outcome.existingId, similarity: outcome.similarity }] : [],
   );
   const result: StepResult = { kind: "harvest", phaseId: pending.phaseId };
-  active.run = applyStepResult(active.run, active.definition, result);
-  appendStepApplied(deps, active, {
+  recordStep(deps, active, {
     result,
     attempt: null,
     gates: null,
@@ -221,11 +219,23 @@ export async function applyHarvest(
   ];
 }
 
-export function appendStepApplied(deps: StagingDeps, active: ReadableRun, application: StepApplication): void {
-  deps.eventWriter.append({
-    ...stepAppliedPayload(active.runId, active.branch, application),
-    type: "workflow_step_applied",
-  });
+// The one way a live run advances: the step is applied and recorded in the same call, so no caller
+// can apply a step without writing it. The step that moves the run from running to a finished
+// status also writes workflow_run_finished, in the SAME record as its workflow_step_applied — one
+// append, one ts, one monthly file — so a crash cannot keep the step and lose the finish.
+export function recordStep(deps: StagingDeps, active: ReadableRun, application: StepApplication): void {
+  const statusBefore = active.run.status;
+  active.run = applyStepResult(active.run, active.definition, application.result);
+  const statusAfter = active.run.status;
+  const stepApplied = { ...stepAppliedPayload(active.runId, active.branch, application), type: "workflow_step_applied" };
+  if (statusBefore === "running" && statusAfter !== "running") {
+    deps.eventWriter.append(stepApplied, {
+      ...runFinishedPayload(active.runId, active.branch, statusAfter),
+      type: "workflow_run_finished",
+    });
+    return;
+  }
+  deps.eventWriter.append(stepApplied);
 }
 
 export function echoMatches(

@@ -6,6 +6,7 @@ import { defaultConfig } from "../config";
 import { resolveCorpus } from "../corpus";
 import { EMBEDDING_DIMENSION, EMBEDDING_MODEL } from "../embeddings";
 import type { EmbeddingsClient } from "../embeddings";
+import { eventSchema } from "../event-schema";
 import { EventWriter, readEvents } from "../events";
 import type { StoredEvent } from "../events";
 import { initRepo, runGit } from "../git";
@@ -376,6 +377,127 @@ describe("applyGatedFinalStep mirrors the failed-gates history", () => {
   });
 });
 
+// Every clock read advances 1 ms, so two events share a ts only when one append wrote them.
+function withTickingClock(deps: StagingDeps): StagingDeps {
+  let elapsedMs = 0;
+  const clock = () => new Date(Date.parse("2026-07-06T10:00:00.000Z") + elapsedMs++);
+  return { ...deps, eventWriter: new EventWriter(deps.corpus.eventsDir, { sessionId: "s-executor", mnemeVersion: "0.1.0", clock }) };
+}
+
+function loggedEventsOf(deps: StagingDeps): StoredEvent[] {
+  const events = readEvents(deps.corpus.eventsDir);
+  for (const event of events) {
+    const parsed = eventSchema.safeParse(event);
+    if (!parsed.success) throw new Error(`event ${event.type} failed schema: ${JSON.stringify(parsed.error.issues)}`);
+  }
+  return events;
+}
+
+function finishedEventsOf(deps: StagingDeps): StoredEvent[] {
+  return loggedEventsOf(deps).filter((event) => event.type === "workflow_run_finished");
+}
+
+// The run's one finish sits on the line right after the step that finished it, with the same ts.
+function expectFinishedRightAfterItsStep(deps: StagingDeps, active: ReadableRun, status: string, resultKind: string): void {
+  const events = loggedEventsOf(deps);
+  const finishedAt = events.flatMap((event, index) => (event.type === "workflow_run_finished" ? [index] : []));
+  expect(finishedAt).toHaveLength(1);
+  const step = events[finishedAt[0]! - 1]!;
+  const finished = events[finishedAt[0]!]!;
+  expect(step).toMatchObject({ type: "workflow_step_applied", run_id: active.runId, result_kind: resultKind });
+  expect(finished).toMatchObject({ run_id: active.runId, branch: active.branch, status });
+  expect(finished.ts).toBe(step.ts);
+}
+
+describe("recordStep writes workflow_run_finished on the step that finishes the run (v26)", () => {
+  function singlePhaseDefinition(doneWhen: DoneWhenCriterion[], maxIterations = 20): RunDefinition {
+    return {
+      graph: buildPhaseGraph([{ ...phase("only-phase"), doneWhen }]),
+      steps: [{ id: "implement", maxAttempts: 1, onFail: { action: "escalate" } }],
+      maxIterations,
+    };
+  }
+
+  test("a harvest that closes the last phase finishes the run as complete", async () => {
+    const { projectRoot } = await buildProjectRepo();
+    const deps = withTickingClock(await makeDeps(projectRoot));
+    const active = activeRunFrom(singlePhaseDefinition(GREEN));
+
+    await runEngineSteps(deps, active);
+    await applyGatedFinalStep(deps, active, pendingDirectiveOf(active) as ExecuteStepDirective, []);
+    expect(finishedEventsOf(deps)).toEqual([]);
+    await applyHarvest(deps, active, pendingDirectiveOf(active) as HarvestDirective, []);
+
+    expect(active.run.status).toBe("complete");
+    expectFinishedRightAfterItsStep(deps, active, "complete", "harvest");
+  });
+
+  test("a green gate with the iterations spent writes no finish; the harvest after it finishes the run as failed", async () => {
+    const { projectRoot } = await buildProjectRepo();
+    const deps = withTickingClock(await makeDeps(projectRoot));
+    const active = activeRunFrom({ ...twoPhaseDefinition(), maxIterations: 1 });
+
+    await runEngineSteps(deps, active);
+    await applyGatedFinalStep(deps, active, pendingDirectiveOf(active) as ExecuteStepDirective, []);
+    expect(active.run.status).toBe("running");
+    expect(finishedEventsOf(deps)).toEqual([]);
+    await applyHarvest(deps, active, pendingDirectiveOf(active) as HarvestDirective, []);
+
+    expect(active.run.status).toBe("failed");
+    expectFinishedRightAfterItsStep(deps, active, "failed", "harvest");
+  });
+
+  test("a red gate on the last attempt finishes the run as escalated", async () => {
+    const { projectRoot } = await buildProjectRepo();
+    const deps = withTickingClock(await makeDeps(projectRoot));
+    const red: DoneWhenCriterion[] = [{ kind: "executable", description: "red", command: "false", timeoutSeconds: null }];
+    const active = activeRunFrom(singlePhaseDefinition(red));
+
+    await runEngineSteps(deps, active);
+    await applyGatedFinalStep(deps, active, pendingDirectiveOf(active) as ExecuteStepDirective, []);
+
+    expect(active.run.status).toBe("escalated");
+    expectFinishedRightAfterItsStep(deps, active, "escalated", "execute_step");
+  });
+
+  test("recall, a green gate and a harvest that opens the next phase write no finish", async () => {
+    const { projectRoot } = await buildProjectRepo();
+    const deps = withTickingClock(await makeDeps(projectRoot));
+    const active = activeRunFrom(twoPhaseDefinition());
+
+    await closePhaseOne(deps, active);
+
+    expect(active.run.status).toBe("running");
+    expect(finishedEventsOf(deps)).toEqual([]);
+  });
+});
+
+// The live run advances in one place, so no caller can apply a step without writing its events.
+describe("a live run advances only through recordStep", () => {
+  const appliedOutsideTheReducer = /(?<!function )\bapplyStepResult\(/g;
+
+  test("applyStepResult is called once by recordStep and once by the restore fold, nowhere else", () => {
+    const sources = readdirSync(import.meta.dir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
+    const callers = sources.flatMap((name) => {
+      const calls = [...readFileSync(join(import.meta.dir, name), "utf8").matchAll(appliedOutsideTheReducer)].length;
+      return calls === 0 ? [] : [{ name, calls }];
+    });
+    expect(callers.sort((left, right) => left.name.localeCompare(right.name))).toEqual([
+      { name: "run-events.ts", calls: 1 },
+      { name: "run-executor.ts", calls: 1 },
+    ]);
+  });
+
+  test("no source in src names appendStepApplied", () => {
+    const srcDir = join(import.meta.dir, "..");
+    const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter(
+      (path) => path.endsWith(".ts") && !path.endsWith(".test.ts"),
+    );
+    const naming = sources.filter((path) => readFileSync(join(srcDir, path), "utf8").includes("appendStepApplied"));
+    expect(naming).toEqual([]);
+  });
+});
+
 describe("the reducer stays memory-agnostic", () => {
   test("reducer.ts imports nothing from the memory subsystem", () => {
     const source = readFileSync(join(import.meta.dir, "reducer.ts"), "utf8");
@@ -608,6 +730,15 @@ describe("applyGatedFinalStep on a gate whose every red criterion timed out", ()
     expect(lines[0]).toBe("Gate verdict for only-phase/implement (attempt 1): FAIL");
     expect(active.lastInconclusiveGate).toBeNull();
     expect(pendingDirectiveOf(active)).toMatchObject({ kind: "execute_step", attempt: 2 });
+  }, 20_000);
+
+  test("an environment re-run writes no finish", async () => {
+    const { deps, active } = await slowProject([SLOW]);
+
+    await submitFinalStep(deps, active);
+
+    expect(active.run.status).toBe("running");
+    expect(readEvents(deps.corpus.eventsDir).filter((event) => event.type === "workflow_run_finished")).toEqual([]);
   }, 20_000);
 
   test("the third timeout of an attempt is counted as a failure and says so", async () => {

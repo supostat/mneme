@@ -894,6 +894,98 @@ describe("workflow terminal sync", () => {
   });
 });
 
+// A step submitted without gates finishes the run in applyIncomingStepResult; the finish must ride
+// the same record as that step. The clock advances 1 ms per read, so a shared ts proves one append.
+describe("workflow_run_finished on a step submitted without gates (v26)", () => {
+  async function makeTickingWorkbench(): Promise<Workbench> {
+    const projectRoot = await buildProjectRepo();
+    const corpusHome = mkdtempSync(join(tmpdir(), "mneme-wf-home-"));
+    const idFactory = sequentialIds();
+    let elapsedMs = 0;
+    const clock = () => new Date(Date.parse("2026-07-06T10:00:00.000Z") + elapsedMs++);
+    const client = await connect({ projectRoot, corpusHome, embeddings: bagClient(), idFactory, clock });
+    return { projectRoot, corpusHome, idFactory, client };
+  }
+
+  async function schemaCheckedEvents(bench: Workbench): Promise<StoredEvent[]> {
+    const events = await loggedEvents(bench);
+    for (const event of events) {
+      const parsed = eventSchema.safeParse(event);
+      if (!parsed.success) throw new Error(`event ${event.type} failed schema: ${JSON.stringify(parsed.error.issues)}`);
+    }
+    return events;
+  }
+
+  async function expectFinishedRightAfterItsStep(bench: Workbench, runId: string, status: string): Promise<void> {
+    const events = await schemaCheckedEvents(bench);
+    const finishedAt = events.flatMap((event, index) => (event.type === "workflow_run_finished" ? [index] : []));
+    expect(finishedAt).toHaveLength(1);
+    const step = events[finishedAt[0]! - 1]!;
+    const finished = events[finishedAt[0]!]!;
+    expect(step).toMatchObject({ type: "workflow_step_applied", run_id: runId, result_kind: "execute_step", gates: null });
+    expect(finished).toMatchObject({ run_id: runId, branch: "main", status });
+    expect(finished.ts).toBe(step.ts);
+  }
+
+  async function submitFailure(bench: Workbench, runId: string): Promise<string> {
+    await callText(bench.client, "workflow_step", {});
+    return callText(bench.client, "workflow_step", {
+      run_id: runId,
+      step_result: stepResult("phase-one", "implement", 1, "failure"),
+    });
+  }
+
+  test("a failure that spends the last iteration finishes the run as failed", async () => {
+    const bench = await makeTickingWorkbench();
+    const runId = await startRun(bench.client, { ...startArgs([phaseText("phase-one")], RETRYING_STEP), max_iterations: 1 });
+
+    const failed = await submitFailure(bench, runId);
+
+    expect(failed).toContain("RUN FAILED");
+    await expectFinishedRightAfterItsStep(bench, runId, "failed");
+  });
+
+  test("a failure that spends the last attempt of an escalating step finishes the run as escalated", async () => {
+    const bench = await makeTickingWorkbench();
+    const runId = await startRun(bench.client, startArgs([phaseText("phase-one")]));
+
+    const escalated = await submitFailure(bench, runId);
+
+    expect(escalated).toContain("RUN ESCALATED at phase-one/implement");
+    await expectFinishedRightAfterItsStep(bench, runId, "escalated");
+  });
+
+  test("a skipped final step of the last phase finishes the run as complete", async () => {
+    const bench = await makeTickingWorkbench();
+    const skipping = [{ id: "implement", max_attempts: 1, on_fail: { action: "skip" } }];
+    const runId = await startRun(bench.client, startArgs([phaseText("phase-one")], skipping));
+
+    const completed = await submitFailure(bench, runId);
+
+    expect(completed).toContain("RUN COMPLETE");
+    await expectFinishedRightAfterItsStep(bench, runId, "complete");
+  });
+
+  test("a failure with an attempt left and a success of a non-final step write no finish", async () => {
+    const bench = await makeTickingWorkbench();
+    const retrying = [
+      { id: "implement", max_attempts: 1, on_fail: { action: "escalate" } },
+      { id: "verify", max_attempts: 2, on_fail: { action: "escalate" } },
+    ];
+    const runId = await startRun(bench.client, startArgs([phaseText("phase-one")], retrying));
+    await callText(bench.client, "workflow_step", {});
+
+    await callText(bench.client, "workflow_step", { run_id: runId, step_result: stepResult("phase-one", "implement", 1, "success") });
+    const retried = await callText(bench.client, "workflow_step", {
+      run_id: runId,
+      step_result: stepResult("phase-one", "verify", 1, "failure"),
+    });
+
+    expect(retried).toContain("attempt: 2");
+    expect(eventsOfType(await schemaCheckedEvents(bench), "workflow_run_finished")).toEqual([]);
+  });
+});
+
 describe("workflow orphan handling", () => {
   test("a deleted branch marks its run stale exactly once and a recreated branch never resumes it", async () => {
     const bench = await makeWorkbench();

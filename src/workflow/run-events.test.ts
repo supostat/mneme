@@ -16,7 +16,7 @@ import {
   unfinishedRunsOf,
 } from "./run-events";
 import type { ReadableRun, RestoredRun, UnreadableRun } from "./run-events";
-import { runMarkedStalePayload, runStartedPayload, stepAppliedPayload } from "./run-payloads";
+import { runFinishedPayload, runMarkedStalePayload, runStartedPayload, stepAppliedPayload } from "./run-payloads";
 import type { RunProvenance, StepApplication } from "./run-payloads";
 
 // Seeded starts record the provenance of a run started from phase texts; no test here reads it.
@@ -701,6 +701,38 @@ describe("restoreRuns keeps the run's last activity timestamp", () => {
 
     expect(runById(log, RUN_ID).lastActivityTs).toBe("2026-07-06T10:03:00.000Z");
     expect(runById(log, SECOND_RUN_ID).lastActivityTs).toBe("2026-07-06T10:04:00.000Z");
+  });
+});
+
+// The fold derives the status from the steps themselves: the finish the live path writes beside the
+// last step changes nothing a restore reads.
+describe("restoreRuns is unchanged by workflow_run_finished (v26)", () => {
+  function appendCycleUpToHarvest(log: LogFixture, definition: RunDefinition): void {
+    appendStarted(log, RUN_ID, "main", definition);
+    appendApplied(log, RUN_ID, "main", application({ kind: "recall", phaseId: "phase-one" }));
+    appendApplied(log, RUN_ID, "main", executeSuccess("phase-one", "implement", 1));
+    appendApplied(log, RUN_ID, "main", executeSuccess("phase-one", "verify", 1));
+  }
+
+  test("a log whose last step carries its finish restores the same run as the log without it", () => {
+    const definition = makeDefinition([phaseDocument("phase-one")]);
+    const harvest = { ...application({ kind: "harvest", phaseId: "phase-one" }), harvestedCount: 0 };
+    const plainLog = makeSteppingLog();
+    appendCycleUpToHarvest(plainLog, definition);
+    appendApplied(plainLog, RUN_ID, "main", harvest);
+    const finishedLog = makeSteppingLog();
+    appendCycleUpToHarvest(finishedLog, definition);
+    finishedLog.writer.append(
+      { ...stepAppliedPayload(RUN_ID, "main", harvest), type: "workflow_step_applied" },
+      { ...runFinishedPayload(RUN_ID, "main", "complete"), type: "workflow_run_finished" },
+    );
+
+    const restored = onlyRun(finishedLog);
+
+    expect(restored).toEqual(onlyRun(plainLog));
+    expect(restored.run.status).toBe("complete");
+    expect(restored.run.iterationsUsed).toBe(2);
+    expect(restored.lastActivityTs).toBe("2026-07-06T10:04:00.000Z");
   });
 });
 

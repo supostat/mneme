@@ -29,7 +29,7 @@ import {
 import { containsForbiddenCharacter, parsePhaseDocument } from "./phase-document";
 import type { PhaseDocument } from "./phase-document";
 import { buildPhaseGraph } from "./phase-graph";
-import { applyStepResult, initialRun } from "./reducer";
+import { initialRun } from "./reducer";
 import type { RunDefinition, StepResult } from "./reducer";
 import { resolveBaseCommit } from "./run-base-commit";
 import { resolveCurrentBranch } from "./run-branch";
@@ -46,7 +46,7 @@ import {
 } from "./run-directives";
 import { abandonedRunIds, isFinalStep, pendingDirectiveOf, restoreRuns } from "./run-events";
 import type { ReadableRun, RunRetrievalConfig } from "./run-events";
-import { appendStepApplied, applyGatedFinalStep, applyHarvest, echoMatches, runEngineSteps } from "./run-executor";
+import { applyGatedFinalStep, applyHarvest, echoMatches, recordStep, runEngineSteps } from "./run-executor";
 import { runAbandonedPayload, runStartedPayload } from "./run-payloads";
 import type { RunBaseCommit, RunSpecOrigin, UsedNoteRef } from "./run-payloads";
 import { USED_NOTES_WITHOUT_HARVEST } from "./used-notes";
@@ -443,8 +443,7 @@ async function applyIncomingStepResult(
     stepId: pending.stepId,
     outcome: submitted.outcome,
   };
-  active.run = applyStepResult(active.run, active.definition, result);
-  appendStepApplied(deps, active, {
+  recordStep(deps, active, {
     result,
     attempt: pending.attempt,
     gates: null,
