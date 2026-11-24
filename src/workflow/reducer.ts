@@ -16,6 +16,7 @@ export type {
   Directive,
   ExecuteStepDirective,
   ExecuteStepResult,
+  FinishedRunStatus,
   HarvestDirective,
   HarvestStepResult,
   RecallDirective,

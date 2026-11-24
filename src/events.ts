@@ -27,19 +27,21 @@ export class EventWriter {
     private readonly options: EventWriterOptions,
   ) {}
 
-  append(event: EventInput): void {
+  // One call is one record: its events share one clock read — one ts, one monthly file — and every
+  // line is serialized before the single append, so a record lands whole or not at all.
+  append(...events: [EventInput, ...EventInput[]]): void {
     const now = this.options.clock();
-    const stamped: StoredEvent = {
-      ...event,
+    const envelope = {
       session_id: this.options.sessionId,
       ts: now.toISOString(),
       mneme_version: this.options.mnemeVersion,
       schema_version: SCHEMA_VERSION,
     };
-    appendFileSync(
-      join(this.eventsDir, monthlyFileName(now)),
-      JSON.stringify(stamped) + "\n",
-    );
+    const lines = events.map((event) => {
+      const stamped: StoredEvent = { ...event, ...envelope };
+      return JSON.stringify(stamped) + "\n";
+    });
+    appendFileSync(join(this.eventsDir, monthlyFileName(now)), lines.join(""));
   }
 }
 

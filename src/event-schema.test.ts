@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventWriter, readEvents } from "./events";
@@ -13,6 +13,7 @@ import {
   BOOTSTRAP_TO_EXTENDED,
   EXECUTABLE_GATE_REASONS,
   WORKFLOW_APPLIED_OUTCOMES,
+  WORKFLOW_FINISHED_STATUSES,
   WORKFLOW_STEP_OUTCOMES,
   workflowRunMarkedStaleRestore,
   workflowRunStartedRestore,
@@ -21,6 +22,7 @@ import {
 import type { Vote } from "./workflow/converge";
 import type { StepOutcome } from "./workflow/failure-policy";
 import type { ExecutableGateReason } from "./workflow/gate-runner";
+import type { FinishedRunStatus } from "./workflow/reducer";
 
 // Stamps a producer event through the real writer so the test validates exactly what lands on disk.
 function stamp(event: EventInput): StoredEvent {
@@ -177,6 +179,12 @@ const LIVE_EVENTS: Record<string, EventInput> = {
     branch: "feature",
     reason: "branch_not_found",
   },
+  workflow_run_finished: {
+    type: "workflow_run_finished",
+    run_id: "r1",
+    branch: "main",
+    status: "complete",
+  },
 };
 
 describe("eventSchema validates the writer-stamped producer events", () => {
@@ -212,9 +220,22 @@ const AGENT_VOTE_MIRROR = {
   fail: true,
 } as const satisfies Record<Vote, true>;
 
+// Compile-time reverse pin for finished statuses, mirroring GATE_REASON_MIRROR: widening or shrinking
+// run-state's FinishedRunStatus fails this file's type check.
+const FINISHED_STATUS_MIRROR = {
+  complete: true,
+  failed: true,
+  escalated: true,
+} as const satisfies Record<FinishedRunStatus, true>;
+
 describe("event-schema constants", () => {
-  test("SCHEMA_VERSION is 25", () => {
-    expect(SCHEMA_VERSION).toBe(25);
+  test("SCHEMA_VERSION is 26", () => {
+    expect(SCHEMA_VERSION).toBe(26);
+  });
+
+  test("the version history carries an entry for the current SCHEMA_VERSION", () => {
+    const source = readFileSync(new URL("./event-schema.ts", import.meta.url), "utf8");
+    expect(source).toMatch(new RegExp(`^//\\s+${SCHEMA_VERSION} — `, "m"));
   });
 
   test("the unclipped-harvest boundary is fixed at 19 and never ahead of the producer", () => {
@@ -254,6 +275,13 @@ describe("event-schema constants", () => {
     expect(listedVotes).toEqual(Object.keys(AGENT_VOTE_MIRROR).sort());
   });
 
+  test("WORKFLOW_FINISHED_STATUSES mirrors run-state's FinishedRunStatus in both directions", () => {
+    // Compile-time forward pin: every listed status must be a member of the FinishedRunStatus union.
+    const forward: readonly FinishedRunStatus[] = WORKFLOW_FINISHED_STATUSES;
+    const listedStatuses: string[] = [...forward].sort();
+    expect(listedStatuses).toEqual(Object.keys(FINISHED_STATUS_MIRROR).sort());
+  });
+
   test("BOOTSTRAP_TO_EXTENDED maps the five schema-v1 write-path names", () => {
     expect(BOOTSTRAP_TO_EXTENDED).toEqual({
       note_staged: "remember",
@@ -262,6 +290,29 @@ describe("event-schema constants", () => {
       note_rejected: "staging_resolve",
       note_superseded: "staging_resolve",
     });
+  });
+});
+
+describe("workflow_run_finished (v26)", () => {
+  const finished = LIVE_EVENTS["workflow_run_finished"]!;
+
+  for (const status of WORKFLOW_FINISHED_STATUSES) {
+    test(`a run finished as ${status} passes`, () => {
+      expect(eventSchema.safeParse(stamp({ ...finished, status })).success).toBe(true);
+    });
+  }
+
+  test("running is not a finished status", () => {
+    expect(eventSchema.safeParse(stamp({ ...finished, status: "running" })).success).toBe(false);
+  });
+
+  test("a status outside the registry fails", () => {
+    expect(eventSchema.safeParse(stamp({ ...finished, status: "abandoned" })).success).toBe(false);
+  });
+
+  test("a finish without its branch fails", () => {
+    const { branch: _omitted, ...withoutBranch } = finished;
+    expect(eventSchema.safeParse(stamp(withoutBranch)).success).toBe(false);
   });
 });
 

@@ -13,6 +13,9 @@ export interface RunDefinition {
 
 export type RunStatus = "running" | "complete" | "failed" | "escalated";
 
+// A run in one of these statuses takes no further step: the reducer refuses to apply one.
+export type FinishedRunStatus = Exclude<RunStatus, "running">;
+
 export interface RunEscalation {
   phaseId: string;
   stepId: string;

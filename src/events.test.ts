@@ -1,5 +1,6 @@
-import { test, expect, describe, afterEach } from "bun:test";
-import { mkdtempSync, appendFileSync, writeFileSync, readdirSync } from "node:fs";
+import { test, expect, describe, afterEach, mock } from "bun:test";
+import * as fs from "node:fs";
+import { mkdtempSync, appendFileSync, writeFileSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventWriter, readEvents } from "./events";
@@ -7,6 +8,41 @@ import { SCHEMA_VERSION } from "./event-schema";
 
 function tempEventsDir(): string {
   return mkdtempSync(join(tmpdir(), "mneme-events-"));
+}
+
+interface AppendFileSyncCall {
+  path: string;
+  data: string;
+}
+
+// mock.module outlives this file — mock.restore does not undo it and every later file of the same
+// bun test process sees it — so the substitute changes nothing: it always passes the call through to
+// the real appendFileSync and only counts calls while a case records them.
+const realFs = { ...fs };
+let recordedAppends: AppendFileSyncCall[] | null = null;
+mock.module("node:fs", () => ({
+  ...realFs,
+  appendFileSync: (...args: Parameters<typeof fs.appendFileSync>) => {
+    if (recordedAppends !== null) recordedAppends.push({ path: String(args[0]), data: String(args[1]) });
+    realFs.appendFileSync(...args);
+  },
+}));
+
+function appendFileSyncCallsDuring(action: () => void): AppendFileSyncCall[] {
+  const calls: AppendFileSyncCall[] = [];
+  recordedAppends = calls;
+  try {
+    action();
+  } finally {
+    recordedAppends = null;
+  }
+  return calls;
+}
+
+// Every read advances the clock by 1 ms, so two reads can never share a ts.
+function advancingClock(start: string): () => Date {
+  let elapsedMs = 0;
+  return () => new Date(Date.parse(start) + elapsedMs++);
 }
 
 const writerOptions = {
@@ -50,6 +86,100 @@ describe("EventWriter and readEvents", () => {
     expect(event.ts).toBe("2026-03-15T12:00:00.000Z");
     expect(event.mneme_version).toBe("0.1.0");
     expect(event.schema_version).toBe(SCHEMA_VERSION);
+  });
+});
+
+describe("EventWriter one record of several events", () => {
+  test("every event of one call shares one ts, and the next call gets a later one", () => {
+    const eventsDir = tempEventsDir();
+    const writer = new EventWriter(eventsDir, { ...writerOptions, clock: advancingClock("2026-03-15T12:00:00.000Z") });
+
+    writer.append({ type: "note_written", marker: "a" }, { type: "note_written", marker: "b" });
+    writer.append({ type: "note_written", marker: "c" });
+
+    expect(readEvents(eventsDir).map((event) => [event.marker, event.ts])).toEqual([
+      ["a", "2026-03-15T12:00:00.000Z"],
+      ["b", "2026-03-15T12:00:00.000Z"],
+      ["c", "2026-03-15T12:00:00.001Z"],
+    ]);
+  });
+
+  test("one call lands in one monthly file while the clock crosses into the next month", () => {
+    const eventsDir = tempEventsDir();
+    const writer = new EventWriter(eventsDir, { ...writerOptions, clock: advancingClock("2026-11-30T23:59:59.999Z") });
+
+    writer.append({ type: "note_written", marker: "a" }, { type: "note_written", marker: "b" });
+
+    expect(readdirSync(eventsDir)).toEqual(["2026-11.jsonl"]);
+    expect(readEvents(eventsDir).map((event) => event.marker)).toEqual(["a", "b"]);
+  });
+
+  test("the lines follow the order of the arguments", () => {
+    const eventsDir = tempEventsDir();
+    const writer = new EventWriter(eventsDir, writerOptions);
+
+    writer.append(
+      { type: "workflow_step_applied", marker: "step" },
+      { type: "workflow_run_finished", marker: "finish" },
+    );
+
+    const lines = readFileSync(join(eventsDir, "2026-03.jsonl"), "utf8").split("\n");
+    expect(lines.slice(0, 2).map((line) => JSON.parse(line).marker)).toEqual(["step", "finish"]);
+    expect(lines[2]).toBe("");
+  });
+
+  test("every line carries the writer's envelope over spoofed payload fields", () => {
+    const eventsDir = tempEventsDir();
+    const writer = new EventWriter(eventsDir, writerOptions);
+    const spoofed = { session_id: "spoofed-session", ts: "1999-01-01T00:00:00.000Z", mneme_version: "9.9.9", schema_version: 42 };
+
+    writer.append({ type: "note_written", ...spoofed }, { type: "note_written", ...spoofed });
+
+    for (const event of readEvents(eventsDir)) {
+      expect(event.session_id).toBe("session-abc");
+      expect(event.ts).toBe("2026-03-15T12:00:00.000Z");
+      expect(event.mneme_version).toBe("0.1.0");
+      expect(event.schema_version).toBe(SCHEMA_VERSION);
+    }
+  });
+
+  test("a record with an event that cannot be serialized writes nothing", () => {
+    const eventsDir = tempEventsDir();
+    const writer = new EventWriter(eventsDir, writerOptions);
+
+    expect(() => writer.append({ type: "note_written", marker: "a" }, { type: "note_written", count: 1n })).toThrow();
+
+    expect(readdirSync(eventsDir)).toEqual([]);
+  });
+
+  test("one call is one appendFileSync carrying every line of the record", () => {
+    const eventsDir = tempEventsDir();
+    const writer = new EventWriter(eventsDir, writerOptions);
+
+    const calls = appendFileSyncCallsDuring(() =>
+      writer.append({ type: "note_written", marker: "a" }, { type: "note_written", marker: "b" }),
+    );
+
+    expect(calls.length).toBe(1);
+    expect(calls[0]!.path).toBe(join(eventsDir, "2026-03.jsonl"));
+    const lines = calls[0]!.data.split("\n");
+    expect(lines.slice(0, 2).map((line) => JSON.parse(line).marker)).toEqual(["a", "b"]);
+    expect(lines[2]).toBe("");
+  });
+
+  test("a single event is one appendFileSync too", () => {
+    const writer = new EventWriter(tempEventsDir(), writerOptions);
+
+    const calls = appendFileSyncCallsDuring(() => writer.append({ type: "note_written" }));
+
+    expect(calls.length).toBe(1);
+  });
+
+  test("a call without events does not compile", () => {
+    const writer = new EventWriter(tempEventsDir(), writerOptions);
+    // @ts-expect-error a record holds at least one event
+    const appendNothing = () => writer.append();
+    expect(appendNothing).toBeInstanceOf(Function);
   });
 });
 

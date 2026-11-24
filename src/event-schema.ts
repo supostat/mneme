@@ -149,7 +149,14 @@ import { z } from "zod";
 //       base_commit, the project HEAD at start (null in a repository without commits). The producer
 //       writes both keys on every start; both are optional in the shape (the v4 extend-never-
 //       repurpose rule), so a pre-25 start restores unchanged and reads as "not recorded".
-export const SCHEMA_VERSION = 25;
+//  26 — run finished: workflow_run_finished {run_id, branch, status} with status complete | failed |
+//       escalated (WORKFLOW_FINISHED_STATUSES) marks the step after which the run took that status.
+//       It is written in the SAME record as that step's workflow_step_applied — one append, both
+//       lines with one ts in one monthly file — so a crash cannot keep the step and lose the finish;
+//       a step after which the run goes on writes none. No engine reader: the restore fold derives
+//       the status from the steps themselves, so the event has no restore variant. Existing events
+//       are unchanged.
+export const SCHEMA_VERSION = 26;
 
 // The first schema version whose harvest bodies are guaranteed whole. A fixed boundary, not an alias
 // of SCHEMA_VERSION: later bumps must never move it, or old clipped bodies would read as whole.
@@ -202,6 +209,8 @@ export const WORKFLOW_STEP_OUTCOMES = ["success", "failure"] as const;
 export const WORKFLOW_APPLIED_OUTCOMES = ["success", "failure", "inconclusive"] as const;
 export const WORKFLOW_ON_FAIL_ACTIONS = ["rewind", "skip", "escalate"] as const;
 export const WORKFLOW_STALE_REASONS = ["branch_not_found"] as const;
+// Mirrors run-state's FinishedRunStatus; the bidirectional pin lives in event-schema.test.ts.
+export const WORKFLOW_FINISHED_STATUSES = ["complete", "failed", "escalated"] as const;
 export const DONE_WHEN_KINDS = ["executable", "agent-judged"] as const;
 // Mirrors gate-runner's ExecutableGateReason union; the bidirectional pin lives in event-schema.test.ts
 // so this registry never imports from src/workflow.
@@ -687,6 +696,15 @@ export const workflowRunAbandonedEvent = z.object({
   ...workflowRunAbandonedPayload,
 });
 
+// v26: producer schema only — no engine reader folds it, so there is no restore variant.
+export const workflowRunFinishedEvent = z.object({
+  type: z.literal("workflow_run_finished"),
+  ...envelope,
+  run_id: z.string(),
+  branch: z.string(),
+  status: z.enum(WORKFLOW_FINISHED_STATUSES),
+});
+
 export const workflowRunStartedRestore = z.object({
   type: z.literal("workflow_run_started"),
   ...restoreEnvelope,
@@ -736,4 +754,5 @@ export const eventSchema = z.discriminatedUnion("type", [
   workflowStepAppliedEvent,
   workflowRunMarkedStaleEvent,
   workflowRunAbandonedEvent,
+  workflowRunFinishedEvent,
 ]);
