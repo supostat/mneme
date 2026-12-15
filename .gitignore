@@ -50,6 +50,8 @@ docs/*
 !docs/HANDOFF-JUDGE.md
 # Same reason: tests/handoff-run-spec.test.ts pins the spec line, the workflow_spec answers and the start refusals.
 !docs/HANDOFF-RUN-SPEC.md
+# Same reason: tests/handoff-migrate-replace.test.ts pins the workflow_migrate replacement and holder lines.
+!docs/HANDOFF-MIGRATE-REPLACE.md
 
 # analytics package (generated, local-only)
 mneme-analytics/
