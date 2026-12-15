@@ -153,7 +153,7 @@ function exampleBlocks(lines: string[]): string[][] {
 async function migrate(corpus: Corpus, slug: string, specText: string): Promise<void> {
   const specPath = join(tempDir("mneme-handoff-run-spec-src-"), `${slug}.md`);
   writeFileSync(specPath, specText);
-  await applyMigration(planMigration(phaseDocumentsFromSpec(specText), corpus.corpusDir, slug), { specPath, corpus });
+  await applyMigration(planMigration(phaseDocumentsFromSpec(specText), corpus.corpusDir, slug, new Date()), { specPath, corpus });
 }
 
 function appendStart(corpus: Corpus, runId: string, provenance: RunProvenance): void {

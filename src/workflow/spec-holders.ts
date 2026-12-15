@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents } from "../events";
 import { WORKFLOW_PHASE_DIR, phaseFileNames } from "./migration";
+import type { MigrationPlan } from "./migration";
 import { PhaseDocumentValidationError, parsePhaseDocument, serializePhaseDocument } from "./phase-document";
 import type { PhaseDocument } from "./phase-document";
 import { branchExists } from "./run-branch";
@@ -50,6 +51,13 @@ export async function findSpecHolders(deps: RunInspectionDeps, slug: string): Pr
 }
 
 // provenance is null for a start before schema v25: like a start from texts, its spec is not recorded.
+// Only a replacement is refused under a holder: a plan of create and identical writes in place, and
+// a running workflow keeps its own phases in its start event, so it is never asked about.
+export async function findReplacementHolders(deps: RunInspectionDeps, plan: MigrationPlan): Promise<SpecHolders> {
+  if (plan.replacement === null) return { holding: [], orphaned: [] };
+  return findSpecHolders(deps, plan.specSlug);
+}
+
 function holdReasonOf(run: ReadableRun, slug: string, folderPhaseTexts: Set<string>): SpecHoldReason | null {
   if (run.provenance !== null && run.provenance.spec.kind === "spec") {
     return run.provenance.spec.slug === slug ? { kind: "slug" } : null;

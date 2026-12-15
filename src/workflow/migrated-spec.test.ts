@@ -76,7 +76,7 @@ async function migrate(corpus: Corpus, slug: string, specText: string): Promise<
   const specPath = join(tempDir("mneme-migrated-spec-src-"), `${slug}.md`);
   writeFileSync(specPath, specText);
   const documents = phaseDocumentsFromSpec(specText);
-  await applyMigration(planMigration(documents, corpus.corpusDir, slug), { specPath, corpus });
+  await applyMigration(planMigration(documents, corpus.corpusDir, slug, new Date()), { specPath, corpus });
   return documents;
 }
 

@@ -5,16 +5,25 @@ import { resolveCorpus } from "../src/corpus";
 import { phaseDocumentsFromSpec } from "../src/workflow/from-spec";
 import { applyMigration, planMigration, specSlug } from "../src/workflow/migration";
 import {
-  createdAbsolutePaths,
+  renderHoldersRefusal,
+  renderKeptFolder,
+  renderMigrated,
   renderMigrationManifest,
   renderPathList,
+  renderRefusalForecast,
+  renderReplacement,
   renderRunCommand,
+  renderSpecHolders,
+  writtenAbsolutePaths,
 } from "../src/workflow/migration-rendering";
+import { findReplacementHolders } from "../src/workflow/spec-holders";
 
-// Thin human-driven CLI over the 12a persistence library (mirrors scripts/replay.ts): read a spec,
-// generate phase documents via from-spec, resolve the current project's corpus, and plan the
+// Thin human-driven CLI over the phase-file persistence library (mirrors scripts/replay.ts): read a
+// spec, generate phase documents via from-spec, resolve the current project's corpus, and plan the
 // phase-file writes into <corpusDir>/workflow/<spec-slug>/. Dry-run by default (prints the manifest,
-// writes nothing); --apply performs the writes. Exit codes: 0 clean, 1 conflicts, 2 fault.
+// writes nothing); --apply performs the writes, replacing the folder whole when a phase changed or
+// was dropped. It speaks the lines of the workflow_migrate tool. Exit codes: 0 written or nothing to
+// write, 1 an unfinished run holds the spec so apply refuses (or would), 2 fault.
 
 const USAGE = "usage: bun scripts/migrate.ts <spec-path> [--apply]";
 
@@ -49,6 +58,10 @@ function writeLine(text: string): void {
   process.stdout.write(`${text}\n`);
 }
 
+function writeSection(text: string): void {
+  if (text !== "") writeLine(text);
+}
+
 export async function main(argv: string[]): Promise<number> {
   let args: MigrateArgs;
   try {
@@ -62,27 +75,31 @@ export async function main(argv: string[]): Promise<number> {
     const corpus = await resolveCorpus(process.cwd(), {
       corpusName: loadConfig(process.cwd()).corpus.name,
     });
-    const plan = planMigration(phases, corpus.corpusDir, specSlug(args.specPath));
-    const conflicts = plan.writes.filter((write) => write.action === "conflict").length;
-    const absolutePaths = plan.writes.map((write) => write.absolutePath);
+    const plan = planMigration(phases, corpus.corpusDir, specSlug(args.specPath), new Date());
+    const holders = await findReplacementHolders({ corpus, projectRoot: process.cwd() }, plan);
+    const refused = holders.holding.length > 0;
     if (!args.apply) {
       writeLine(renderMigrationManifest(plan));
-      writeLine(renderPathList("Full paths (dry-run — nothing written yet):", absolutePaths));
-      if (conflicts === 0) {
-        writeLine(renderRunCommand(plan));
-      }
-      return conflicts > 0 ? 1 : 0;
+      writeSection(renderReplacement(plan));
+      writeSection(renderSpecHolders(holders));
+      writeLine(renderPathList("Full paths (dry-run, nothing written yet):", plan.writes.map((write) => write.absolutePath)));
+      writeLine(refused ? renderRefusalForecast(holders) : renderRunCommand(plan));
+      return refused ? 1 : 0;
     }
-    if (conflicts > 0) {
+    if (refused) {
       writeLine(renderMigrationManifest(plan));
-      process.stderr.write(`refusing to apply: ${conflicts} conflict(s)\n`);
+      writeSection(renderReplacement(plan));
+      writeSection(renderSpecHolders(holders));
+      process.stderr.write(`${renderHoldersRefusal(plan, holders)}\n`);
       return 1;
     }
     const report = await applyMigration(plan, { specPath: args.specPath, corpus });
-    writeLine(`wrote ${report.created.length}, skipped ${report.skipped.length} in ${plan.workflowDir}`);
-    const createdPaths = createdAbsolutePaths(plan, report);
-    if (createdPaths.length > 0) {
-      writeLine(renderPathList("Created:", createdPaths));
+    writeLine(renderMigrated(plan, report));
+    writeSection(renderKeptFolder(report));
+    writeSection(renderSpecHolders(holders));
+    const writtenPaths = writtenAbsolutePaths(plan, report);
+    if (writtenPaths.length > 0) {
+      writeLine(renderPathList("Written:", writtenPaths));
     }
     writeLine(renderRunCommand(plan));
     return 0;

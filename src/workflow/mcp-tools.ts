@@ -19,12 +19,17 @@ import { readMigratedSpec } from "./migrated-spec";
 import { applyMigration, planMigration, specSlug } from "./migration";
 import type { MigrationPlan, MigrationReport } from "./migration";
 import {
-  conflictingPhaseIds,
-  createdAbsolutePaths,
+  renderHoldersRefusal,
+  renderKeptFolder,
+  renderMigrated,
   renderMigrationManifest,
   renderPathList,
   renderPhaseGraph,
+  renderRefusalForecast,
+  renderReplacement,
   renderRunCommand,
+  renderSpecHolders,
+  writtenAbsolutePaths,
 } from "./migration-rendering";
 import { containsForbiddenCharacter, parsePhaseDocument } from "./phase-document";
 import type { PhaseDocument } from "./phase-document";
@@ -51,6 +56,8 @@ import { runAbandonedPayload, runStartedPayload } from "./run-payloads";
 import type { RunBaseCommit, RunSpecOrigin, UsedNoteRef } from "./run-payloads";
 import { USED_NOTES_WITHOUT_HARVEST } from "./used-notes";
 import { inspectRuns, surveyRuns } from "./run-survey";
+import { findReplacementHolders } from "./spec-holders";
+import type { SpecHolders } from "./spec-holders";
 import { renderSurveyLine, renderSurveyMap, renderSurveyOffBranch } from "./run-survey-rendering";
 
 export class WorkflowToolError extends Error {}
@@ -92,11 +99,16 @@ export const WORKFLOW_ABANDON_DESCRIPTION =
 export const WORKFLOW_MIGRATE_DESCRIPTION =
   "Convert a spec's # Gameplan into workflow phase files under this project's corpus " +
   "(<corpusDir>/workflow/<spec-slug>/), so the phases of one task live together. DRY-RUN by default: " +
-  "it classifies every target as create, identical or conflict and writes NOTHING; pass apply: true " +
-  "to perform the writes. A target that diverges from an existing file is a CONFLICT that refuses the " +
-  "whole migration - resolve it by hand, there is no force flag. A byte-identical target is skipped, " +
-  "so re-migrating an unchanged spec is idempotent. Both responses carry the phase graph (id, deps, " +
-  "done-when kinds); apply also carries the written paths and the /mneme:dev command that runs them.";
+  "it classifies every phase of the spec as create, identical or replace, and every phase file of the " +
+  "folder the spec no longer has as drop, and writes NOTHING; pass apply: true to perform the writes. " +
+  "A replace or a drop replaces the folder WHOLE: the current folder moves to " +
+  "<corpusDir>/workflow-replaced/<spec-slug>/<UTC stamp>/ and nothing is deleted. An unfinished run " +
+  "that holds the spec - started from its slug, or from phase texts one of which is a phase of the " +
+  "folder - refuses the replacement until it is finished or abandoned; a migration of only create and " +
+  "identical writes in place and is never refused. A byte-identical target is skipped, so " +
+  "re-migrating an unchanged spec is idempotent. Both responses carry the phase graph (id, deps, " +
+  "done-when kinds); apply also carries the written paths, the kept folder and the /mneme:dev command " +
+  "that runs them.";
 export const WORKFLOW_SURVEY_DESCRIPTION =
   "Orient on the CURRENT git branch's workflow state WITHOUT side effects: it reads everything " +
   "(the event log, git) and writes NOTHING — no event, no file, no stale marks. The answer is the " +
@@ -280,19 +292,23 @@ export async function workflowSurveyTool(deps: StagingDeps, args: WorkflowSurvey
   );
 }
 
-// A thin entry over the 12a persistence library: read the spec, generate its phase documents, plan
-// the writes into this project's corpus, and either render the plan (dry-run, the safe default) or
-// apply it. All classification, atomicity, conflict and archive policy stay in migration.ts.
+// A thin entry over the phase-file persistence library: read the spec, generate its phase documents,
+// plan the writes into this project's corpus, and either render the plan (dry-run, the safe default)
+// or apply it. A replacement is refused while an unfinished run holds the spec; all classification,
+// atomicity and archive policy stay in migration.ts.
 export async function workflowMigrateTool(deps: StagingDeps, args: WorkflowMigrateArgs): Promise<CallToolResult> {
   const specPath = resolve(deps.projectRoot, args.spec_path);
   const documents = phaseDocumentsFromSpec(readSpec(specPath));
-  const plan = planMigration(documents, deps.corpus.corpusDir, specSlug(specPath));
+  const plan = planMigration(documents, deps.corpus.corpusDir, specSlug(specPath), deps.clock());
+  const holders = await findReplacementHolders(deps, plan);
   if (args.apply !== true) {
-    return textResult(renderMigrationDryRun(plan, documents));
+    return textResult(renderMigrationDryRun(plan, documents, holders));
   }
-  requireNoConflictingPhases(plan);
+  if (holders.holding.length > 0) {
+    throw new WorkflowToolError(renderHoldersRefusal(plan, holders));
+  }
   const report = await applyMigration(plan, { specPath, corpus: deps.corpus });
-  return textResult(renderMigrationApplied(plan, report, documents));
+  return textResult(renderMigrationApplied(plan, report, documents, holders));
 }
 
 function readSpec(specPath: string): string {
@@ -303,29 +319,15 @@ function readSpec(specPath: string): string {
   }
 }
 
-// Conflicts are named by PHASE, not by path: the caller edits phases, so the phase id is the handle
-// it can act on. This refusal fires before applyMigration, whose own guard (plus its TOCTOU
-// re-classify) remains the fail-closed floor if the disk changes underneath.
-function requireNoConflictingPhases(plan: MigrationPlan): void {
-  const conflicts = conflictingPhaseIds(plan);
-  if (conflicts.length === 0) {
-    return;
-  }
-  throw new WorkflowToolError(
-    `refusing to migrate: ${conflicts.length} phase file(s) diverge from an existing file: ` +
-      `${conflicts.join(", ")}. Migration never overwrites; resolve each by hand, there is no force.`,
-  );
-}
-
-function renderMigrationDryRun(plan: MigrationPlan, documents: PhaseDocument[]): string {
-  const conflicts = conflictingPhaseIds(plan);
+function renderMigrationDryRun(plan: MigrationPlan, documents: PhaseDocument[], holders: SpecHolders): string {
   const closing =
-    conflicts.length > 0
-      ? `Nothing was written. apply would REFUSE: ${conflicts.length} phase file(s) diverge from an ` +
-        `existing file: ${conflicts.join(", ")}.`
+    holders.holding.length > 0
+      ? renderRefusalForecast(holders)
       : "Nothing was written. Call workflow_migrate again with apply: true to write these files.";
   return joinSections([
     renderMigrationManifest(plan),
+    renderReplacement(plan),
+    renderSpecHolders(holders),
     renderPathList("Full paths (dry-run):", plan.writes.map((write) => write.absolutePath)),
     renderPhaseGraph(documents),
     closing,
@@ -336,11 +338,14 @@ function renderMigrationApplied(
   plan: MigrationPlan,
   report: MigrationReport,
   documents: PhaseDocument[],
+  holders: SpecHolders,
 ): string {
-  const created = createdAbsolutePaths(plan, report);
+  const written = writtenAbsolutePaths(plan, report);
   return joinSections([
-    `Migrated into ${plan.workflowDir}: wrote ${report.created.length}, skipped ${report.skipped.length} identical.`,
-    created.length > 0 ? renderPathList("Created:", created) : "",
+    renderMigrated(plan, report),
+    renderKeptFolder(report),
+    renderSpecHolders(holders),
+    written.length > 0 ? renderPathList("Written:", written) : "",
     renderPhaseGraph(documents),
     renderRunCommand(plan),
   ]);

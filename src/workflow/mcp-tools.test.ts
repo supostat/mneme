@@ -17,7 +17,8 @@ import type { CreateServerOptions } from "../mcp-server";
 import { HARVEST_BODY_LIMIT_RULE } from "./harvest-artifacts";
 import { WORKFLOW_STEP_DESCRIPTION } from "./mcp-tools";
 import type { SubmittedStepResult } from "./mcp-tools";
-import { WORKFLOW_PHASE_DIR } from "./migration";
+import { REPLACED_PHASE_DIR, SPEC_ARCHIVE_DIR, WORKFLOW_PHASE_DIR } from "./migration";
+import { HOLDING_RUNS_HEADER } from "./migration-rendering";
 import { parsePhaseDocument, serializePhaseDocument } from "./phase-document";
 import type { DoneWhenCriterion } from "./phase-document";
 import { buildPhaseGraph } from "./phase-graph";
@@ -1227,12 +1228,17 @@ describe("workflow_migrate", () => {
   // resolves against the project root, the same cwd that picks the corpus. workflowRoot is the
   // corpus-wide workflow directory: "writes nothing" means no slug directory under it, not merely
   // the expected one.
-  async function benchWithSpec(): Promise<{ bench: Workbench; workflowDir: string; workflowRoot: string }> {
+  async function benchWithSpec(): Promise<{
+    bench: Workbench;
+    corpusDir: string;
+    workflowDir: string;
+    workflowRoot: string;
+  }> {
     const bench = await makeWorkbench();
     writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), MIGRATE_SAMPLE_SPEC);
     const corpus = await resolveCorpus(bench.projectRoot, { corpusHome: bench.corpusHome });
     const workflowRoot = join(corpus.corpusDir, WORKFLOW_PHASE_DIR);
-    return { bench, workflowDir: join(workflowRoot, "sample-spec"), workflowRoot };
+    return { bench, corpusDir: corpus.corpusDir, workflowDir: join(workflowRoot, "sample-spec"), workflowRoot };
   }
 
   test("dry-run classifies every target, maps the graph, and writes nothing", async () => {
@@ -1291,29 +1297,23 @@ describe("workflow_migrate", () => {
     expect(readFileSync(join(workflowDir, PARSE_PHASE_FILE), "utf8")).toBe(firstBytes);
   });
 
-  test("a divergent phase file refuses the whole migration by phase name and never clobbers the edit", async () => {
-    const { bench, workflowDir } = await benchWithSpec();
+  test("a hand-edited phase file is replaced and the edit is kept in the previous folder, named in the answer", async () => {
+    const { bench, corpusDir, workflowDir } = await benchWithSpec();
     await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME, apply: true });
-    const humanEdit = "--- human edit, do not clobber ---\n";
+    const generated = readFileSync(join(workflowDir, STORE_PHASE_FILE), "utf8");
+    const humanEdit = "--- human edit, never lost ---\n";
     writeFileSync(join(workflowDir, STORE_PHASE_FILE), humanEdit);
 
     const dry = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME });
-    const result = await bench.client.callTool({
-      name: "workflow_migrate",
-      arguments: { spec_path: SPEC_FILE_NAME, apply: true },
-    });
+    const applied = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME, apply: true });
 
-    expect(dry).toContain(`conflict  ${join(WORKFLOW_PHASE_DIR, "sample-spec", STORE_PHASE_FILE)}`);
-    expect(dry).toContain("apply would REFUSE");
-    expect(result.isError).toBe(true);
-    const text = (result.content as Array<{ text: string }>)[0]!.text;
-    // The refusal names the conflicting PHASE — the handle the caller can act on — and only it:
-    // never the file path underneath the id, and never a non-conflicting phase.
-    expect(text).toContain("refusing to migrate: 1 phase file(s) diverge");
-    expect(text).toContain("store-records");
-    expect(text).not.toContain(STORE_PHASE_FILE);
-    expect(text).not.toContain("parse-input");
-    expect(readFileSync(join(workflowDir, STORE_PHASE_FILE), "utf8")).toBe(humanEdit);
+    expect(dry).toContain(`replace   ${join(WORKFLOW_PHASE_DIR, "sample-spec", STORE_PHASE_FILE)}`);
+    expect(dry).not.toContain(HOLDING_RUNS_HEADER);
+    const kept = join(corpusDir, REPLACED_PHASE_DIR, "sample-spec", MIGRATE_STAMP);
+    expect(applied.split("\n")).toContain(`Migrated into ${workflowDir}: wrote 1, skipped 1 identical.`);
+    expect(applied.split("\n")).toContain(`The previous folder is kept at ${kept}.`);
+    expect(readFileSync(join(kept, STORE_PHASE_FILE), "utf8")).toBe(humanEdit);
+    expect(readFileSync(join(workflowDir, STORE_PHASE_FILE), "utf8")).toBe(generated);
   });
 
   test("apply of a single-phase spec launches with the one phase file, not the directory", async () => {
@@ -1340,6 +1340,157 @@ describe("workflow_migrate", () => {
     expect(result.isError).toBe(true);
     expect((result.content as Array<{ text: string }>)[0]!.text).toContain("cannot read the spec");
     expect(existsSync(workflowRoot)).toBe(false);
+  });
+});
+
+// The fixed workbench clock names the folder a replacement keeps.
+const MIGRATE_STAMP = "20260706T100000Z";
+const SAMPLE_PHASE_DIR = join(WORKFLOW_PHASE_DIR, "sample-spec");
+
+// The sample spec with its first phase's task changed and its second phase gone: one replace, one drop.
+const REWRITTEN_SPEC = MIGRATE_SAMPLE_SPEC.slice(0, MIGRATE_SAMPLE_SPEC.indexOf("### Phase 2")).replace(
+  "- [ ] read the input",
+  "- [ ] read every input",
+);
+
+// The sample spec with a third phase appended: two identical phases and one create.
+const EXTENDED_SPEC = [
+  MIGRATE_SAMPLE_SPEC,
+  `### Phase 3: report totals ${EM_DASH} sum them up`,
+  "",
+  "- [ ] sum the records",
+  "",
+  "**Done when (EXECUTABLE):**",
+  "```",
+  "bun test src/report.test.ts",
+  "```",
+  "the report suite is green.",
+  "",
+].join("\n");
+
+// Every holder here is found by the real findSpecHolders over runs the real server started: a run by
+// slug, a run from the folder's phase texts, and a run whose branch was deleted after its start.
+describe("workflow_migrate under unfinished runs", () => {
+  async function migratedBench(): Promise<{ bench: Workbench; corpusDir: string; workflowDir: string }> {
+    const bench = await makeWorkbench();
+    writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), MIGRATE_SAMPLE_SPEC);
+    await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME, apply: true });
+    const corpus = await resolveCorpus(bench.projectRoot, { corpusHome: bench.corpusHome });
+    return { bench, corpusDir: corpus.corpusDir, workflowDir: join(corpus.corpusDir, SAMPLE_PHASE_DIR) };
+  }
+
+  function startBySlug(client: Client): Promise<string> {
+    return startRun(client, { spec_slug: "sample-spec", steps: SINGLE_STEP, max_iterations: 10 });
+  }
+
+  async function startOnDeletedBranch(bench: Workbench): Promise<string> {
+    await runGit(bench.projectRoot, ["checkout", "-q", "-b", "feature"]);
+    const runId = await startBySlug(bench.client);
+    await runGit(bench.projectRoot, ["checkout", "-q", "main"]);
+    await runGit(bench.projectRoot, ["branch", "-q", "-D", "feature"]);
+    return runId;
+  }
+
+  function folderBytes(directory: string): Record<string, string> {
+    const bytes: Record<string, string> = {};
+    for (const name of readdirSync(directory).sort()) {
+      bytes[name] = readFileSync(join(directory, name), "utf8");
+    }
+    return bytes;
+  }
+
+  async function corpusCommitCount(corpusDir: string): Promise<string> {
+    return (await runGit(corpusDir, ["rev-list", "--count", "HEAD"])).stdout.trim();
+  }
+
+  test("the dry-run shows replace and drop, the replacement, the holder and the orphan, and writes nothing", async () => {
+    const { bench, corpusDir, workflowDir } = await migratedBench();
+    const holder = await startBySlug(bench.client);
+    const orphan = await startOnDeletedBranch(bench);
+    writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), REWRITTEN_SPEC);
+    const folderBefore = folderBytes(workflowDir);
+    const eventsBefore = (await loggedEvents(bench)).length;
+
+    const dry = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME });
+
+    const lines = dry.split("\n");
+    expect(lines.some((line) => line.startsWith(`  replace   ${join(SAMPLE_PHASE_DIR, PARSE_PHASE_FILE)} (`))).toBe(true);
+    expect(lines).toContain(`  drop      ${join(SAMPLE_PHASE_DIR, STORE_PHASE_FILE)} (absent from the spec)`);
+    expect(dry).toContain(
+      [
+        `Replacing ${SAMPLE_PHASE_DIR}/: the current folder moves to ${REPLACED_PHASE_DIR}/sample-spec/${MIGRATE_STAMP}/; nothing is deleted.`,
+        "",
+        "Unfinished runs holding this spec:",
+        `- run ${holder} [branch "main"]: started from it by slug`,
+        "",
+        "Orphaned runs (branch gone, not holding):",
+        `- run ${orphan} [branch "feature"]: started from it by slug`,
+      ].join("\n"),
+    );
+    expect(lines.at(-1)).toBe("Nothing was written. apply would REFUSE the replacement: 1 unfinished run(s) hold this spec.");
+    expect(folderBytes(workflowDir)).toEqual(folderBefore);
+    expect(existsSync(join(corpusDir, REPLACED_PHASE_DIR))).toBe(false);
+    expect((await loggedEvents(bench)).length).toBe(eventsBefore);
+  });
+
+  test("a run started from the folder's phase texts holds the spec by its phase", async () => {
+    const { bench, workflowDir } = await migratedBench();
+    const holder = await startRun(bench.client, startArgs([readFileSync(join(workflowDir, PARSE_PHASE_FILE), "utf8")]));
+    writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), REWRITTEN_SPEC);
+
+    const dry = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME });
+
+    expect(dry.split("\n")).toContain(`- run ${holder} [branch "main"]: its phase parse-input is a phase of this folder`);
+  });
+
+  test("apply refuses the replacement under a holder by run id and branch: folder, archive and git unchanged", async () => {
+    const { bench, corpusDir, workflowDir } = await migratedBench();
+    const holder = await startBySlug(bench.client);
+    writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), REWRITTEN_SPEC);
+    const folderBefore = folderBytes(workflowDir);
+    const archivePath = join(corpusDir, SPEC_ARCHIVE_DIR, SPEC_FILE_NAME);
+    const archiveBefore = readFileSync(archivePath, "utf8");
+    const commitsBefore = await corpusCommitCount(corpusDir);
+
+    const refused = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME, apply: true });
+
+    expect(refused).toBe(
+      `Error: refusing to replace ${SAMPLE_PHASE_DIR}/: 1 unfinished run(s) hold this spec: ${holder} ` +
+        `[branch "main"]. Finish or abandon each run, then migrate again.`,
+    );
+    expect(folderBytes(workflowDir)).toEqual(folderBefore);
+    expect(readFileSync(archivePath, "utf8")).toBe(archiveBefore);
+    expect(existsSync(join(corpusDir, REPLACED_PHASE_DIR))).toBe(false);
+    expect(await corpusCommitCount(corpusDir)).toBe(commitsBefore);
+  });
+
+  test("once the holder is abandoned apply replaces the folder and names the kept one", async () => {
+    const { bench, corpusDir, workflowDir } = await migratedBench();
+    const holder = await startBySlug(bench.client);
+    writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), REWRITTEN_SPEC);
+    const folderBefore = folderBytes(workflowDir);
+    await callText(bench.client, "workflow_abandon", { run_id: holder, reason: "spec rescoped" });
+
+    const applied = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME, apply: true });
+
+    const kept = join(corpusDir, REPLACED_PHASE_DIR, "sample-spec", MIGRATE_STAMP);
+    expect(applied.split("\n")).toContain(`The previous folder is kept at ${kept}.`);
+    expect(applied).not.toContain(HOLDING_RUNS_HEADER);
+    expect(folderBytes(kept)).toEqual(folderBefore);
+    expect(readdirSync(workflowDir)).toEqual([PARSE_PHASE_FILE]);
+  });
+
+  test("a phase appended to the spec is written under a holder: create and identical are never refused", async () => {
+    const { bench, corpusDir, workflowDir } = await migratedBench();
+    await startBySlug(bench.client);
+    writeFileSync(join(bench.projectRoot, SPEC_FILE_NAME), EXTENDED_SPEC);
+
+    const applied = await callText(bench.client, "workflow_migrate", { spec_path: SPEC_FILE_NAME, apply: true });
+
+    expect(applied.split("\n")).toContain(`Migrated into ${workflowDir}: wrote 1, skipped 2 identical.`);
+    expect(applied).not.toContain(HOLDING_RUNS_HEADER);
+    expect(readdirSync(workflowDir).sort()).toEqual([PARSE_PHASE_FILE, "phase-report-totals.md", STORE_PHASE_FILE]);
+    expect(existsSync(join(corpusDir, REPLACED_PHASE_DIR))).toBe(false);
   });
 });
 

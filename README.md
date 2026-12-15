@@ -34,7 +34,9 @@ the current project branch — from a migrated spec named by its slug or from ph
 the spec and the project HEAD it started from; `workflow_step` is the live executor — it loops directives (recall at
 phase start, gated steps, harvest on close) decided by the reducer, resumes a branch's unfinished
 run from the event log after an interruption, and never silently resumes a run whose branch is gone;
-`workflow_migrate` converts a spec's gameplan into runnable phase files; `workflow_abandon`
+`workflow_migrate` converts a spec's gameplan into runnable phase files and, when a re-migrated spec
+changes or drops a phase, replaces the spec's phase folder whole, keeping the previous one under
+`workflow-replaced/` — refused while an unfinished run holds the spec; `workflow_abandon`
 records a terminal human refusal of an unfinished run, distinct from failure; and `workflow_survey`
 is the read-only orientation — the current branch's run, its pending directive and last activity,
 staged-note count, and runs elsewhere, as a map or (with `brief: true`) a single line — writing

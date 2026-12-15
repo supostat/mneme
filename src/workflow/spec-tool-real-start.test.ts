@@ -82,7 +82,7 @@ describe("workflowStartTool by spec_slug, read back by workflow_spec", () => {
     const corpus = await resolveCorpus(projectRoot, { corpusHome: tempDir("mneme-spec-real-home-") });
     const specPath = join(projectRoot, "sample-spec.md");
     writeFileSync(specPath, SPEC_TEXT);
-    await applyMigration(planMigration(phaseDocumentsFromSpec(SPEC_TEXT), corpus.corpusDir, "sample-spec"), {
+    await applyMigration(planMigration(phaseDocumentsFromSpec(SPEC_TEXT), corpus.corpusDir, "sample-spec", new Date()), {
       specPath,
       corpus,
     });

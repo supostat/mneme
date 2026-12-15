@@ -101,7 +101,7 @@ async function makeFixture(projectIsRepository = true): Promise<Fixture> {
   const specPath = join(projectRoot, `${SLUG}.md`);
   writeFileSync(specPath, SPEC_TEXT);
   const documents = phaseDocumentsFromSpec(SPEC_TEXT);
-  await applyMigration(planMigration(documents, corpus.corpusDir, SLUG), { specPath, corpus });
+  await applyMigration(planMigration(documents, corpus.corpusDir, SLUG, fixedClock()), { specPath, corpus });
   const writer = new EventWriter(corpus.eventsDir, { sessionId: "s-holders", clock: fixedClock, mnemeVersion: "0.1.0" });
   return { deps: { corpus, projectRoot }, writer, documents };
 }
