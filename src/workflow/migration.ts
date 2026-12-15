@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, parse } from "node:path";
 import type { Corpus } from "../corpus";
 import { commitPaths } from "../corpus-git";
@@ -187,6 +187,18 @@ function requireNoConflicts(writes: PlannedWrite[]): void {
 // a path is built from the slug.
 export function isSpecSlug(candidate: string): boolean {
   return SPEC_SLUG_PATTERN.test(candidate);
+}
+
+const PHASE_FILE_PATTERN = /^phase-.+\.md$/;
+
+// The one rule of what a phase file is: a phase-*.md file directly in a spec's folder, sorted by name.
+// Migration and every reader of a migrated spec see the same set; a missing folder holds none.
+export function phaseFileNames(specDir: string): string[] {
+  if (!existsSync(specDir)) return [];
+  return readdirSync(specDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && PHASE_FILE_PATTERN.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
 }
 
 function assertSafeSlug(specSlug: string): void {

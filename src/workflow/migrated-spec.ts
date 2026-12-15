@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { knowledgeOfSpec } from "./from-spec";
-import { SPEC_ARCHIVE_DIR, WORKFLOW_PHASE_DIR, isSpecSlug } from "./migration";
+import { SPEC_ARCHIVE_DIR, WORKFLOW_PHASE_DIR, isSpecSlug, phaseFileNames } from "./migration";
 import { PhaseDocumentValidationError, parsePhaseDocument } from "./phase-document";
 import type { PhaseDocument } from "./phase-document";
 import { PhaseGenerationError } from "./phase-generation";
@@ -27,8 +27,6 @@ export interface MigratedSpec {
   documents: PhaseDocument[];
   knowledge: string[] | null;
 }
-
-const PHASE_FILE_PATTERN = /^phase-.+\.md$/;
 
 export function migratedSpecSlugs(corpusDir: string): MigratedSpecSummary[] {
   const workflowDir = join(corpusDir, WORKFLOW_PHASE_DIR);
@@ -62,14 +60,6 @@ function unknownSlugMessage(corpusDir: string, slug: string): string {
   const migrated = migratedSpecSlugs(corpusDir).map((summary) => summary.slug);
   const tail = migrated.length === 0 ? "no spec is migrated" : `migrated specs: ${migrated.join(", ")}`;
   return `no migrated spec "${slug}" in this corpus; ${tail}`;
-}
-
-function phaseFileNames(specDir: string): string[] {
-  if (!existsSync(specDir)) return [];
-  return readdirSync(specDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && PHASE_FILE_PATTERN.test(entry.name))
-    .map((entry) => entry.name)
-    .sort();
 }
 
 // Only a parse failure is renamed after its file; an unreadable file is a filesystem error and keeps
