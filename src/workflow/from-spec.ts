@@ -58,11 +58,11 @@ export function phaseDocumentsFromSpec(specText: string): PhaseDocument[] {
   if (specPhases.length === 0) {
     throw new PhaseGenerationError("the # Gameplan section contains no phase headings");
   }
-  const knowledge = knowledgeOfSpec(specText);
+  requireParseableKnowledge(specText);
   const documents: PhaseDocument[] = [];
   let previousId: string | null = null;
   for (const specPhase of specPhases) {
-    const document = documentFromSpecPhase(specPhase, previousId, knowledge);
+    const document = documentFromSpecPhase(specPhase, previousId);
     documents.push(document);
     previousId = document.id;
   }
@@ -85,6 +85,13 @@ function extractGameplanSection(specText: string): string {
     sectionLines.push(line);
   }
   return sectionLines.join("\n");
+}
+
+// The spec's Knowledge has one home, its archive specs/<slug>.md: a run started by slug reads it
+// there and no phase document carries a copy. Migration still parses it, so a Knowledge no rule
+// covers refuses the migration before any write rather than the first start by slug.
+function requireParseableKnowledge(specText: string): void {
+  knowledgeOfSpec(specText);
 }
 
 // Total over its section past the preamble: after the first bullet, every non-blank line must be a
@@ -342,11 +349,7 @@ function isProseContinuation(line: string): boolean {
   );
 }
 
-function documentFromSpecPhase(
-  specPhase: SpecPhase,
-  previousId: string | null,
-  knowledge: string[],
-): PhaseDocument {
+function documentFromSpecPhase(specPhase: SpecPhase, previousId: string | null): PhaseDocument {
   if (specPhase.tasks.length === 0) {
     throw new PhaseGenerationError(`phase "${specPhase.heading.id}" has no task bullets`);
   }
@@ -363,7 +366,7 @@ function documentFromSpecPhase(
     description: buildPhaseDescription(specPhase.heading.title, specPhase.acceptanceProse),
     tasks: specPhase.tasks,
     doneWhen: [...specPhase.criteria],
-    knowledge: [...knowledge],
+    knowledge: [],
   };
 }
 

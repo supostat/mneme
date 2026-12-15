@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { phaseDocumentsFromSpec } from "./from-spec";
+import { knowledgeOfSpec, phaseDocumentsFromSpec } from "./from-spec";
 import { PhaseGenerationError } from "./phase-generation";
 import { PhaseGraphValidationError, buildPhaseGraph } from "./phase-graph";
 import { FENCE_INFO_STRING_PROBLEM, parsePhaseDocument, serializePhaseDocument } from "./phase-document";
@@ -426,7 +426,7 @@ describe("phaseDocumentsFromSpec structural rejections", () => {
   });
 });
 
-describe("phaseDocumentsFromSpec knowledge extraction", () => {
+describe("the spec's Knowledge lives only in its archive", () => {
   const knowledgeBullets = ["anchors bind notes to commits", "staleness is deterministic"];
   const specWithKnowledge = [
     "# Knowledge",
@@ -447,21 +447,26 @@ describe("phaseDocumentsFromSpec knowledge extraction", () => {
     ),
   ].join("\n");
 
-  test("carries the whole # Knowledge section into every generated phase", () => {
+  test("no generated phase carries the spec's Knowledge: every document is knowledge-empty and section-less", () => {
     const documents = phaseDocumentsFromSpec(specWithKnowledge);
     expect(documents).toHaveLength(2);
     for (const document of documents) {
-      expect(document.knowledge).toEqual(knowledgeBullets);
+      expect(document.knowledge).toEqual([]);
+      expect(serializePhaseDocument(document)).not.toContain("## Knowledge");
     }
   });
 
-  test("a knowledge-bearing phase round-trips through the serializer", () => {
+  test("knowledgeOfSpec reads the whole # Knowledge section the archive is read by", () => {
+    expect(knowledgeOfSpec(specWithKnowledge)).toEqual(knowledgeBullets);
+  });
+
+  test("a generated phase round-trips through the serializer", () => {
     for (const document of phaseDocumentsFromSpec(specWithKnowledge)) {
       expect(parsePhaseDocument(serializePhaseDocument(document))).toEqual(document);
     }
   });
 
-  test("a spec without a # Knowledge section leaves every phase knowledge empty and section-less", () => {
+  test("a spec without a # Knowledge section has an empty Knowledge", () => {
     const specWithoutKnowledge = gameplanSpec(
       phaseBlock(
         `### Phase 1: alpha ${EM_DASH} one`,
@@ -469,10 +474,7 @@ describe("phaseDocumentsFromSpec knowledge extraction", () => {
         executableBlock("bun test src/a.test.ts", "alpha done."),
       ),
     );
-    for (const document of phaseDocumentsFromSpec(specWithoutKnowledge)) {
-      expect(document.knowledge).toEqual([]);
-      expect(serializePhaseDocument(document)).not.toContain("## Knowledge");
-    }
+    expect(knowledgeOfSpec(specWithoutKnowledge)).toEqual([]);
   });
 });
 
@@ -761,12 +763,13 @@ describe("continuation collection and the silent-loss guard", () => {
     ]);
   });
 
-  test("Knowledge bullets collect their wrapped continuation lines", () => {
+  test("Knowledge bullets collect their wrapped continuation lines and drop comments", () => {
     const specText = [
       "# Knowledge",
       "",
       "- first knowledge bullet that wraps",
       "  onto a second line with content.",
+      "<!-- a comment between bullets is not Knowledge -->",
       "- second bullet stays single.",
       "",
       gameplanSpec(
@@ -778,9 +781,7 @@ describe("continuation collection and the silent-loss guard", () => {
       ),
     ].join("\n");
 
-    const documents = phaseDocumentsFromSpec(specText);
-
-    expect(documents[0]?.knowledge).toEqual([
+    expect(knowledgeOfSpec(specText)).toEqual([
       "first knowledge bullet that wraps onto a second line with content.",
       "second bullet stays single.",
     ]);
@@ -874,7 +875,7 @@ describe("continuation collection and the silent-loss guard", () => {
     const documents = phaseDocumentsFromSpec(specText);
 
     expect(documents[0]?.tasks).toEqual(["a task"]);
-    expect(documents[0]?.knowledge).toEqual(["a bullet"]);
+    expect(knowledgeOfSpec(specText)).toEqual(["a bullet"]);
   });
 
   test("round-trip: a document with a collected multi-line task serializes and parses stably", () => {
