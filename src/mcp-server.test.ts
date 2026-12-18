@@ -22,7 +22,7 @@ import { writeMapSection } from "./map/map-store";
 import type { MapSection } from "./map/map-section";
 import type { IndexRefresh } from "./index-refresh";
 import type { ResolveResult } from "./staging";
-import { MAX_BODY_CODE_POINTS } from "./note";
+import { MAX_BODY_CODE_POINTS, serializeNote } from "./note";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -256,6 +256,56 @@ describe("mcp-server full cycle", () => {
     expect(listed).toContain("anchors: (none)");
     expect(listed).toContain("tags: soft-delete, ticket_groups.terminal_at");
     expect(listed).toContain("note: no path anchors");
+  });
+});
+
+describe("mcp-server staging_list neutralizes text stored before the intake check", () => {
+  test("a legacy retire reason and a legacy staged tag render with labels and no raw character", async () => {
+    const projectRoot = await buildProjectRepo();
+    const corpusHome = corpusHomeDir();
+    const client = await connect({
+      projectRoot,
+      corpusHome,
+      embeddings: offlineClient(),
+      idFactory: sequentialIds(),
+      clock: fixedClock,
+    });
+    const corpus = await resolveCorpus(projectRoot, { corpusHome, clock: fixedClock });
+    const lineSeparator = String.fromCodePoint(0x2028);
+    const nextLine = String.fromCodePoint(0x0085);
+    const rightToLeftOverride = String.fromCodePoint(0x202e);
+    const stagedId = ulid(40);
+    const retireId = ulid(41);
+    writeFileSync(
+      join(corpus.stagingDir, `${stagedId}.md`),
+      serializeNote({
+        frontmatter: {
+          id: stagedId,
+          type: "decision",
+          anchors: ["src/a.ts"],
+          tags: [`legacy${rightToLeftOverride}tag`],
+          commit: "0".repeat(40),
+          created: "2026-07-06T10:00:00.000Z",
+        },
+        body: "a note staged before tags were checked",
+      }),
+    );
+    writeFileSync(
+      join(corpus.stagingDir, `${retireId}.retire.json`),
+      JSON.stringify({
+        request_id: retireId,
+        target_id: ulid(42),
+        reason: `first${lineSeparator}second${nextLine}third${rightToLeftOverride}evil`,
+      }) + "\n",
+    );
+
+    const lines = (await callText(client, "staging_list", {})).split("\n");
+
+    expect(lines).toContain("tags: legacy[U+202E]tag");
+    expect(lines).toContain("reason: first[U+2028]second[U+0085]third[U+202E]evil");
+    for (const raw of [lineSeparator, nextLine, rightToLeftOverride]) {
+      expect(lines.join("\n")).not.toContain(raw);
+    }
   });
 });
 

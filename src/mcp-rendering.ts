@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { RememberResult, StagingEntry, ResolveResult } from "./staging";
 import { RECALL_GAP_NOTICE } from "./recall";
+import { neutralizeForResponse } from "./response-text";
 import type { RecalledNote, RecalledSection } from "./recall";
 import type { NotesListResult, ReanchorRequest, RetagRequest, RetireRequest } from "./curation";
 import type { SweepReport, ScoredCandidate } from "./anchor-repair";
@@ -177,7 +178,7 @@ function formatRetireRequest(request: RetireRequest, fence: NoteFence): string {
     fence.begin,
     `id: ${request.requestId}`,
     `retire request for note ${request.targetId} (accept or reject only)`,
-    `reason: ${request.reason}`,
+    `reason: ${neutralizeForResponse(request.reason)}`,
     fence.end,
   ].join("\n");
 }
@@ -215,7 +216,7 @@ function formatStagingEntry(entry: StagingEntry, fence: NoteFence): string {
     `type: ${entry.type}`,
     ...formatDedupLines(entry.dedup),
     formatAnchors(entry.anchors),
-    ...(entry.tags.length > 0 ? [`tags: ${entry.tags.join(", ")}`] : []),
+    ...(entry.tags.length > 0 ? [`tags: ${entry.tags.map(neutralizeForResponse).join(", ")}`] : []),
     ...anchorWarnings(entry.anchors),
     ...pathlessNotice(entry.anchors),
     STAGING_BODY_LABEL,

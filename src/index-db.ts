@@ -23,6 +23,7 @@ import {
 } from "./embeddings";
 import type { EmbeddingsClient } from "./embeddings";
 import type { EventInput, EventWriter } from "./events";
+import { neutralizeForResponse } from "./response-text";
 
 // IF NOT EXISTS is what lets a rebuild open whatever is at the index path — a healthy index, an
 // empty file, a file with half the tables — and heal the schema in place instead of recreating the
@@ -41,6 +42,7 @@ export const INDEX_SCHEMA_STATEMENTS = [
   "CREATE TABLE IF NOT EXISTS map_vec (id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, embedding BLOB NOT NULL)",
   "CREATE TABLE IF NOT EXISTS map_links (section_id TEXT NOT NULL, note_id TEXT NOT NULL, PRIMARY KEY (section_id, note_id))",
   "CREATE TABLE IF NOT EXISTS map_deps (section_id TEXT NOT NULL, depends_on TEXT NOT NULL, PRIMARY KEY (section_id, depends_on))",
+  "CREATE TABLE IF NOT EXISTS fts_format (version INTEGER NOT NULL)",
 ];
 // Every table a complete index holds — the rebuild clears them all in one transaction, and a reader
 // that finds one missing (an index from before the map) knows the index needs a rebuild.
@@ -54,7 +56,12 @@ export const INDEX_TABLES = [
   "map_vec",
   "map_links",
   "map_deps",
+  "fts_format",
 ] as const;
+// The shape of the FTS document a rebuild writes (ftsDocument). An index stamped with another
+// version, or with none, was built by an engine that wrote another shape, so indexNeedsRebuild
+// sends it through a rebuild before the first read instead of serving the old documents.
+export const FTS_DOCUMENT_VERSION = 1;
 type VectorTable = "vec" | "map_vec";
 const VECTOR_TABLES: readonly VectorTable[] = ["vec", "map_vec"];
 const NOT_A_DATABASE_CODE = "SQLITE_NOTADB";
@@ -168,6 +175,7 @@ function replaceIndexContents(
   const insertDependency = database.query("INSERT INTO map_deps(section_id, depends_on) VALUES (?, ?)");
   const swap = database.transaction((): number => {
     for (const table of INDEX_TABLES) database.run(`DELETE FROM ${table}`);
+    database.run("INSERT INTO fts_format(version) VALUES (?)", [FTS_DOCUMENT_VERSION]);
     contents.notes.forEach((note, index) => {
       insertFts.run(note.frontmatter.id, ftsDocument(note));
       insertMeta.run(note.frontmatter.id, note.frontmatter.type, contents.boosts[index]!);
@@ -297,8 +305,8 @@ export function missingIndexTables(database: Database): string[] {
 }
 
 // The one predicate behind every "rebuild before reading" decision: no file, an index marked stale
-// by a failed refresh, a file whose schema is incomplete, or a file that is not a database at all
-// (the rebuild replaces that one). A reader that only checked existence would meet an index from
+// by a failed refresh, a file whose schema is incomplete, an FTS document of another version, or a
+// file that is not a database at all (the rebuild replaces that one). A reader that only checked existence would meet an index from
 // before the map and fail on the first map query with a bare SQL error instead of healing it, and
 // would serve a complete index that a failed rebuild left behind the files.
 export function indexNeedsRebuild(indexPath: string): boolean {
@@ -306,13 +314,18 @@ export function indexNeedsRebuild(indexPath: string): boolean {
   if (isIndexMarkedStale(indexPath)) return true;
   const database = openReadOnlyDatabase(indexPath);
   try {
-    return missingIndexTables(database).length > 0;
+    return missingIndexTables(database).length > 0 || !holdsCurrentFtsDocuments(database);
   } catch (error) {
     if (isNotADatabase(error)) return true;
     throw error;
   } finally {
     database.close();
   }
+}
+
+function holdsCurrentFtsDocuments(database: Database): boolean {
+  const stamp = database.query("SELECT version FROM fts_format").get() as { version: number } | null;
+  return stamp?.version === FTS_DOCUMENT_VERSION;
 }
 
 // The vector cache is read from the SAME connection the rebuild will write through, before its
@@ -346,10 +359,12 @@ function readEmbeddingCache(database: Database, model: string): Map<string, Uint
 const ANCHOR_NEUTRAL_STALENESS_BOOST = 0;
 
 // The FTS document is body plus tags: tags earn FTS rank (their only retrieval channel) while the
-// returned body — and the vector/dedup key — stays the pure note body.
+// returned body — and the vector/dedup key — stays the pure note body. Tags enter neutralized: a
+// tag stored before the intake check refused invisible characters must not reach a response
+// through the FTS column.
 function ftsDocument(note: Note): string {
   const tags = note.frontmatter.tags;
-  return tags === undefined ? note.body : `${note.body}\n${tags.join("\n")}`;
+  return tags === undefined ? note.body : `${note.body}\n${tags.map(neutralizeForResponse).join("\n")}`;
 }
 
 // A section's terms enter retrieval exactly as a note's tags do: appended to the FTS document, never

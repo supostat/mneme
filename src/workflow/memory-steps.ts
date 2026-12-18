@@ -10,6 +10,7 @@ import { isAnchorNeutral, isNoteId, parseNote } from "../note";
 import type { Note, NoteType } from "../note";
 import { RecallDomainError, passesRecallThreshold, recall } from "../recall";
 import type { RecallResult, RecalledNote, RecalledSection } from "../recall";
+import { neutralizeForResponse } from "../response-text";
 import { findForbiddenMarkup } from "../sanitize-body";
 import { remember } from "../staging";
 import type { RememberResult, StagingDeps } from "../staging";
@@ -286,7 +287,7 @@ function demotionOf(note: BundleNote): number {
 function noteHeader(note: BundleNote): string {
   const branchSuffix =
     !note.branchReachable && note.branchName !== null ? ` (from branch ${note.branchName})` : "";
-  const tagsSuffix = note.tags.length > 0 ? ` — tags: ${note.tags.join(", ")}` : "";
+  const tagsSuffix = note.tags.length > 0 ? ` — tags: ${note.tags.map(neutralizeForResponse).join(", ")}` : "";
   return `[${note.type}] ${note.id}${branchSuffix}${tagsSuffix}`;
 }
 

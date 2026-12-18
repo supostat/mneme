@@ -550,6 +550,26 @@ describe("compileRecallBundle pattern anchor decoupling", () => {
     expect(formatRecallBundle(bundle)).toContain("— tags: soft-delete, Tickets::FindSimilarGroup");
   });
 
+  test("a tag stored with a line separator rides the header as a label and no longer excludes its note", async () => {
+    const { projectRoot, commit } = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, bagClient());
+    const lineSeparator = String.fromCodePoint(0x2028);
+    writeNote(deps, ulid(100), "decision", "payment refund concept note", [], commit, [`alpha${lineSeparator}beta`]);
+
+    const bundle = await compileRecallBundle(deps, {
+      phaseDescription: "payment refund handling",
+      anchorPaths: [],
+      domains: [],
+      budget: 2000,
+    });
+
+    expect(bundle.notes.map((bundled) => bundled.id)).toEqual([ulid(100)]);
+    const rendered = formatRecallBundle(bundle);
+    expect(rendered.split("\n")).toContain(`[decision] ${ulid(100)} — tags: alpha[U+2028]beta`);
+    expect(rendered).not.toContain(lineSeparator);
+    expect(eventsOfType(deps, "bundle_note_rejected")).toEqual([]);
+  });
+
   test("an antipattern gets anchorOverlap 0 and does not outrank a decision with real overlap", async () => {
     const { projectRoot, commit } = await buildProjectRepo();
     const deps = await makeDeps(projectRoot, bagClient());

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { runGit, initRepo } from "./git";
 import { serializeNote } from "./note";
 import type { Note, NoteFrontmatter } from "./note";
-import { rebuild, dumpIndex, dumpMapIndex, dumpVectors, indexNeedsRebuild, nearestNeighbor, openReadOnlyDatabase } from "./index-db";
+import { FTS_DOCUMENT_VERSION, rebuild, dumpIndex, dumpMapIndex, dumpVectors, indexNeedsRebuild, nearestNeighbor, openReadOnlyDatabase } from "./index-db";
 import type { RebuildDeps } from "./index-db";
 import { mapLayoutOf } from "./corpus";
 import { writeMapSection } from "./map/map-store";
@@ -190,6 +190,18 @@ describe("rebuild FTS document with tags", () => {
 
     const rows = JSON.parse(dumpIndex(corpus.indexPath)) as Array<{ id: string; body: string }>;
     expect(rows[0]!.body).toBe("plain body text\nMultiSelect\nlock ordering");
+  });
+
+  test("a tag stored with a line separator enters the FTS document as a visible label", async () => {
+    const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    const dirtyTag = `alpha${String.fromCodePoint(0x2028)}beta`;
+    writeNote(corpus.notesDir, note({ id: ulid(0), anchors: ["src/a.ts"], tags: [dirtyTag], commit }, "plain body text"));
+
+    await rebuild(rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() }));
+
+    const rows = JSON.parse(dumpIndex(corpus.indexPath)) as Array<{ id: string; body: string }>;
+    expect(rows[0]!.body).toBe("plain body text\nalpha[U+2028]beta");
   });
 });
 
@@ -1037,6 +1049,30 @@ describe("rebuild indexes map sections beside the notes", () => {
 
     await rebuild(rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() }));
     expect(indexNeedsRebuild(corpus.indexPath)).toBe(false);
+  });
+
+  test("indexNeedsRebuild: an index without the FTS document stamp, or stamped with another version, needs a rebuild", async () => {
+    const { projectRoot } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    const deps = rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() });
+    await rebuild(deps);
+
+    const unstamped = new Database(corpus.indexPath);
+    unstamped.run("DROP TABLE fts_format");
+    unstamped.close();
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
+    await rebuild(deps);
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(false);
+
+    const restamped = new Database(corpus.indexPath);
+    restamped.run("UPDATE fts_format SET version = ?", [FTS_DOCUMENT_VERSION + 1]);
+    restamped.close();
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
+
+    const emptied = new Database(corpus.indexPath);
+    emptied.run("DELETE FROM fts_format");
+    emptied.close();
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
   });
 
   test("indexNeedsRebuild: a complete index marked stale by a failed refresh needs a rebuild, and the rebuild clears the mark", async () => {
