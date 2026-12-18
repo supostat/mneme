@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { knowledgeOfSpec, phaseDocumentsFromSpec } from "./from-spec";
+import {
+  PHASE_HEADING_OUTSIDE_GAMEPLAN,
+  PHASE_HEADING_PLACEMENT,
+  knowledgeOfSpec,
+  phaseDocumentsFromSpec,
+} from "./from-spec";
 import { PhaseGenerationError } from "./phase-generation";
 import { PhaseGraphValidationError, buildPhaseGraph } from "./phase-graph";
 import { FENCE_INFO_STRING_PROBLEM, parsePhaseDocument, serializePhaseDocument } from "./phase-document";
@@ -93,12 +98,19 @@ describe("phaseDocumentsFromSpec happy path", () => {
   });
 
   test("bounds extraction to the # Gameplan section", () => {
-    const specWithTrailingSection = `${specText}\n# Appendix\n\n### Phase 9: leaked ${EM_DASH} nope\n\n- [ ] ignored\n`;
+    const specWithTrailingSection = `${specText}\n# Appendix\n\nNotes after the gameplan.\n`;
     expect(phaseDocumentsFromSpec(specWithTrailingSection).map((document) => document.id)).toEqual([
       "alpha-core",
       "beta-engine",
       "gamma-surface",
     ]);
+  });
+
+  test("refuses a phase heading under a later # section instead of dropping it", () => {
+    const specWithLeakedPhase = `${specText}\n# Appendix\n\n### Phase 9: leaked ${EM_DASH} nope\n\n- [ ] lost\n`;
+    expect(() => phaseDocumentsFromSpec(specWithLeakedPhase)).toThrow(
+      `${PHASE_HEADING_OUTSIDE_GAMEPLAN}: "### Phase 9: leaked ${EM_DASH} nope". ${PHASE_HEADING_PLACEMENT}`,
+    );
   });
 });
 
@@ -167,9 +179,7 @@ const SAMPLE_GAMEPLAN_SPEC = [
   "",
   "# Appendix",
   "",
-  `### Phase 9: ignored ${EM_DASH} sits outside the gameplan`,
-  "",
-  "- [ ] must never appear",
+  "Notes after the gameplan that the parser must ignore.",
   "",
 ].join("\n");
 
@@ -190,9 +200,9 @@ describe("phaseDocumentsFromSpec against a dedicated sample spec", () => {
     ]);
   });
 
-  test("ignores phase headings outside the # Gameplan section", () => {
-    const documents = phaseDocumentsFromSpec(SAMPLE_GAMEPLAN_SPEC);
-    expect(documents.map((document) => document.id)).not.toContain("ignored");
+  test("refuses a phase heading outside the # Gameplan section", () => {
+    const specWithStrayPhase = `${SAMPLE_GAMEPLAN_SPEC}\n### Phase 9: stray ${EM_DASH} under the appendix\n\n- [ ] lost\n`;
+    expect(() => phaseDocumentsFromSpec(specWithStrayPhase)).toThrow(PHASE_HEADING_OUTSIDE_GAMEPLAN);
   });
 
   test("emits an executable done-when for every phase and builds a valid graph", () => {
@@ -294,6 +304,108 @@ describe("phaseDocumentsFromSpec multiple criteria", () => {
     expect(document?.doneWhen).toEqual([
       executable("first line second line", "bun test src/a.test.ts"),
     ]);
+  });
+});
+
+describe("a criterion description ends at the next phase element", () => {
+  function phaseWithCriterionTail(...linesUnderDescription: string[]): string {
+    return gameplanSpec(
+      [
+        `### Phase 1: alpha ${EM_DASH} one`,
+        "",
+        "- [ ] task A",
+        "",
+        EXECUTABLE_MARKER,
+        "```",
+        "bun test src/a.test.ts",
+        "```",
+        "always green.",
+        ...linesUnderDescription,
+        "",
+      ].join("\n"),
+    );
+  }
+
+  test("a task right under the description becomes a task of the phase", () => {
+    const [document] = phaseDocumentsFromSpec(
+      phaseWithCriterionTail("- [ ] task B written right under the description"),
+    );
+    expect(document?.tasks).toEqual(["task A", "task B written right under the description"]);
+    expect(document?.doneWhen).toEqual([executable("always green.", "bun test src/a.test.ts")]);
+  });
+
+  test("an executable marker right under the description opens the next criterion", () => {
+    const [document] = phaseDocumentsFromSpec(
+      phaseWithCriterionTail(EXECUTABLE_MARKER, "```", "bun test src/b.test.ts", "```", "b is green."),
+    );
+    expect(document?.doneWhen).toEqual([
+      executable("always green.", "bun test src/a.test.ts"),
+      executable("b is green.", "bun test src/b.test.ts"),
+    ]);
+  });
+
+  test("acceptance prose right under the description goes to the phase description", () => {
+    const [document] = phaseDocumentsFromSpec(phaseWithCriterionTail("**Done when:** alpha is accepted."));
+    expect(document?.description).toBe("one\n\nalpha is accepted.");
+    expect(document?.doneWhen).toEqual([executable("always green.", "bun test src/a.test.ts")]);
+  });
+
+  test("a comment right under the description is skipped whole", () => {
+    const [document] = phaseDocumentsFromSpec(phaseWithCriterionTail("<!-- reviewer aside -->"));
+    expect(document?.doneWhen).toEqual([executable("always green.", "bun test src/a.test.ts")]);
+    expect(JSON.stringify(document)).not.toContain("reviewer aside");
+  });
+
+  test("lines that open no element continue the description, indented or not", () => {
+    const [document] = phaseDocumentsFromSpec(phaseWithCriterionTail("  wrapped with indent,", "wrapped without."));
+    expect(document?.doneWhen).toEqual([
+      executable("always green. wrapped with indent, wrapped without.", "bun test src/a.test.ts"),
+    ]);
+  });
+
+  test("a malformed marker under the description is refused by name, not swallowed", () => {
+    expect(() =>
+      phaseDocumentsFromSpec(phaseWithCriterionTail(`${EXECUTABLE_MARKER} trailing text`)),
+    ).toThrow(`phase "alpha" carries a line no rule covers: "${EXECUTABLE_MARKER} trailing text"`);
+  });
+
+  test("an element right after the closing fence leaves the criterion without a description", () => {
+    const specText = gameplanSpec(
+      [
+        `### Phase 1: alpha ${EM_DASH} one`,
+        "",
+        "- [ ] task A",
+        "",
+        EXECUTABLE_MARKER,
+        "```",
+        "bun test src/a.test.ts",
+        "```",
+        "- [ ] task B",
+        "",
+      ].join("\n"),
+    );
+    expect(() => phaseDocumentsFromSpec(specText)).toThrow(
+      "a fenced executable done-when criterion must be followed by a prose description",
+    );
+  });
+});
+
+describe("phase headings and the # Gameplan section", () => {
+  test("a ## phase heading inside the section is read like a ### one", () => {
+    const specText = gameplanSpec(
+      phaseBlock(`## Phase 1: alpha ${EM_DASH} one`, ["a"], executableBlock("bun test src/a.test.ts", "a is green.")),
+    );
+    expect(phaseDocumentsFromSpec(specText).map((document) => document.id)).toEqual(["alpha"]);
+  });
+
+  test("a # phase heading refuses the migration and names the line", () => {
+    const specText = gameplanSpec(
+      phaseBlock(`### Phase 1: alpha ${EM_DASH} one`, ["a"], executableBlock("bun test src/a.test.ts", "a is green.")),
+      phaseBlock(`# Phase 2: beta ${EM_DASH} two`, ["b"], executableBlock("bun test src/b.test.ts", "b is green.")),
+    );
+    expect(() => phaseDocumentsFromSpec(specText)).toThrow(
+      `${PHASE_HEADING_OUTSIDE_GAMEPLAN}: "# Phase 2: beta ${EM_DASH} two". ${PHASE_HEADING_PLACEMENT}`,
+    );
   });
 });
 

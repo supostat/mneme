@@ -17,9 +17,14 @@ const DONE_WHEN_PREFIX = "**Done when:**";
 const EXECUTABLE_DONE_WHEN_MARKER = "**Done when (EXECUTABLE):**";
 const AGENT_JUDGED_DONE_WHEN_MARKER = "**Done when (AGENT-JUDGED):**";
 const TASK_BULLET_REGEX = /^- \[[ xX]\]\s+(.+)$/;
+const PHASE_HEADING_SHAPE_REGEX = /^#{1,3} Phase \d+:/;
 const COMMENT_OPENING = "<!--";
 const COMMENT_CLOSING = "-->";
 const UNCOVERED_LINE_CLIP = 80;
+
+export const PHASE_HEADING_OUTSIDE_GAMEPLAN = "the spec carries a phase heading outside its # Gameplan section";
+export const PHASE_HEADING_PLACEMENT =
+  "A phase heading is a ## or ### line inside # Gameplan: a # line ends the section, and no phase after it is read.";
 
 // A continuation line belongs to the bullet above it: indented at least the marker's width and
 // non-blank. A blank line, a heading, a marker, or an unindented bullet ends the item — the
@@ -76,15 +81,30 @@ function extractGameplanSection(specText: string): string {
   if (startIndex === -1) {
     throw new PhaseGenerationError("the spec is missing a # Gameplan section");
   }
-  const sectionLines: string[] = [];
+  const endIndex = gameplanEndIndex(lines, startIndex);
+  requireNoPhaseHeadingAfterGameplan(lines.slice(endIndex));
+  return lines.slice(startIndex + 1, endIndex).join("\n");
+}
+
+function gameplanEndIndex(lines: string[], startIndex: number): number {
   for (let index = startIndex + 1; index < lines.length; index += 1) {
-    const line = lineAt(lines, index);
-    if (line.startsWith(LEVEL_ONE_HEADING_PREFIX)) {
-      break;
+    if (lineAt(lines, index).startsWith(LEVEL_ONE_HEADING_PREFIX)) {
+      return index;
     }
-    sectionLines.push(line);
   }
-  return sectionLines.join("\n");
+  return lines.length;
+}
+
+// A # line ends the Gameplan section, so a phase written as "# Phase N:" — or one under a later
+// # section — would vanish with every phase after it. A phase heading past the section's end
+// therefore refuses the migration instead of being dropped.
+function requireNoPhaseHeadingAfterGameplan(linesAfterGameplan: string[]): void {
+  const strayHeading = linesAfterGameplan.find((line) => PHASE_HEADING_SHAPE_REGEX.test(line));
+  if (strayHeading !== undefined) {
+    throw new PhaseGenerationError(
+      `${PHASE_HEADING_OUTSIDE_GAMEPLAN}: "${clipLine(strayHeading)}". ${PHASE_HEADING_PLACEMENT}`,
+    );
+  }
 }
 
 // The spec's Knowledge has one home, its archive specs/<slug>.md: a run started by slug reads it
@@ -325,8 +345,12 @@ interface TrailingProse {
 function readTrailingProse(lines: string[], startIndex: number): TrailingProse {
   const proseLines: string[] = [];
   let index = startIndex;
-  while (index < lines.length && isProseContinuation(lineAt(lines, index))) {
-    proseLines.push(lineAt(lines, index).trim());
+  while (index < lines.length) {
+    const line = lineAt(lines, index);
+    if (line.trim() === "" || opensPhaseElement(line)) {
+      break;
+    }
+    proseLines.push(line.trim());
     index += 1;
   }
   if (proseLines.length === 0) {
@@ -337,15 +361,20 @@ function readTrailingProse(lines: string[], startIndex: number): TrailingProse {
   return { description: proseLines.join(" "), nextIndex: index };
 }
 
-// A trailing-prose line ends at the next structural element. The agent-judged marker is one of them:
-// without this stop the marker line would be swallowed as executable prose (the exact gluing bug
-// this marker exists to fix), never reaching consumePhaseDetail.
-function isProseContinuation(line: string): boolean {
+// A criterion's description ends at the line that opens the next element of the phase, as a task
+// ends at the next bullet; consumePhaseDetail then reads that line by its own rule. Gluing it into
+// the description instead lost a task outright and left the executable marker inside the text.
+// A marker line is matched by its prefix, so a malformed one still leaves the description and is
+// refused by name there rather than swallowed here.
+function opensPhaseElement(line: string): boolean {
   return (
-    line.trim() !== "" &&
-    parsePhaseHeading(line) === null &&
-    !isFenceOpening(line) &&
-    !line.startsWith(AGENT_JUDGED_DONE_WHEN_MARKER)
+    parsePhaseHeading(line) !== null ||
+    isFenceOpening(line) ||
+    line.startsWith(EXECUTABLE_DONE_WHEN_MARKER) ||
+    line.startsWith(AGENT_JUDGED_DONE_WHEN_MARKER) ||
+    line.startsWith(DONE_WHEN_PREFIX) ||
+    TASK_BULLET_REGEX.test(line) ||
+    isCommentOpening(line)
   );
 }
 

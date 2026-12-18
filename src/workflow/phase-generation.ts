@@ -17,7 +17,7 @@ export const DEFAULT_DONE_WHEN: readonly ExecutableCriterion[] = [
 ];
 
 const TITLE_SEPARATOR = ` ${String.fromCharCode(0x2014)} `;
-const PHASE_HEADING_REGEX = /^#{1,3} Phase (\d+): (.+)$/;
+const PHASE_HEADING_REGEX = /^#{2,3} Phase (\d+): (.+)$/;
 
 export interface PhaseHeading {
   number: number;

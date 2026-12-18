@@ -45,10 +45,8 @@ describe("parsePhaseHeading", () => {
     ).toEqual({ number: 5, id: "from-spec-converter", title: "gen and migration" });
   });
 
-  test("parses a level-1 heading identically", () => {
-    expect(
-      parsePhaseHeading(`# Phase 5: from-spec + converter ${EM_DASH} gen and migration`),
-    ).toEqual({ number: 5, id: "from-spec-converter", title: "gen and migration" });
+  test("a level-1 line is not a phase heading: # ends the Gameplan section", () => {
+    expect(parsePhaseHeading(`# Phase 5: from-spec + converter ${EM_DASH} gen and migration`)).toBeNull();
   });
 
   test("splits only on the first separator so the title keeps later ones", () => {
