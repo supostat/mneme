@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,11 +15,12 @@ import { createServer } from "../src/mcp-server";
 import { serializeNote } from "../src/note";
 
 // The wire test of the response safety contract for free text, end to end on REAL modules behind
-// the real MCP server: a retire reason, a tag and a note or map anchor carrying invisible characters
-// are refused on intake, and the same values stored before that check existed reach staging_list,
-// recall, notes_list, map_list and tool errors only as visible [U+XXXX] labels. The only stand-in is
-// the embedder, and it is deterministic; the only seeds are the files an older engine could have
-// left, written straight into the corpus.
+// the real MCP server: a retire reason, a tag, a note or map anchor and a map section term carrying
+// invisible characters are refused on intake, and the same values stored before that check existed
+// reach staging_list, recall, notes_list, map_list and tool errors only as visible [U+XXXX] labels —
+// a section term even when the index was built by the engine that wrote it raw. The only stand-in is
+// the embedder, and it is deterministic; the only seeds are the files and the index an older engine
+// could have left, written straight into the corpus.
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const fixedClock = () => new Date("2026-12-18T10:00:00.000Z");
@@ -287,6 +289,80 @@ describe("an anchor with invisible characters is refused on intake and labelled 
       });
 
       expect(refused).toEqual({ text: `Error: note ${noteId} does not anchor src/a[U+0085]b.ts`, isError: true });
+    },
+    E2E_TIMEOUT_MS,
+  );
+});
+
+describe("a map section term with invisible characters is refused on intake and labelled on the way out", () => {
+  const PROBE_TERM = `in${RIGHT_TO_LEFT_OVERRIDE}voice`;
+  const PROBE_TERM_LABELLED = "in[U+202E]voice";
+  const SECTION_BODY = "Billing issues invoices and reconciles the ledger.";
+
+  test(
+    "map_put refuses the probe term and the map stays empty",
+    async () => {
+      const session = await openSession();
+
+      const refused = await call(session, "map_put", {
+        kind: "domain",
+        id: "billing",
+        body: SECTION_BODY,
+        anchors: ["src/a.ts"],
+        terms: ["invoice", PROBE_TERM],
+      });
+
+      expect(refused).toEqual({
+        text: "Error: term must be a single line free of control and invisible characters",
+        isError: true,
+      });
+      expect(await call(session, "map_list", {})).toEqual({ text: "The project map is empty.", isError: false });
+    },
+    E2E_TIMEOUT_MS,
+  );
+
+  test(
+    "map_list and recall carry a legacy term as a label, also from an index the previous engine built",
+    async () => {
+      const session = await openSession();
+      writeMapSection(session.corpus, {
+        frontmatter: {
+          id: "billing",
+          kind: "domain",
+          anchors: ["src/a.ts"],
+          depends_on: [],
+          terms: [PROBE_TERM],
+          commit: session.headCommit,
+        },
+        body: SECTION_BODY,
+      });
+
+      const shown = await call(session, "map_list", { id: "billing" });
+      const recalled = await call(session, "recall", { query: SECTION_BODY, budget: 2000 });
+
+      expect(shown.isError).toBe(false);
+      expect(shown.text.split("\n")).toContain(`terms: ${PROBE_TERM_LABELLED}`);
+      expectNoRawProbeCharacter(shown.text);
+      expect(recalled.isError).toBe(false);
+      const recalledLines = recalled.text.split("\n");
+      expect(recalledLines).toContain("id: billing");
+      expect(recalledLines).toContain(PROBE_TERM_LABELLED);
+      expectNoRawProbeCharacter(recalled.text);
+
+      // The index an engine before the term labels left behind: the section's FTS document carries the
+      // raw term and the stamp is that engine's version.
+      const previousEngineIndex = new Database(session.corpus.indexPath);
+      previousEngineIndex.run("UPDATE map_fts SET body = ? WHERE id = ?", [`${SECTION_BODY}\n${PROBE_TERM}`, "billing"]);
+      previousEngineIndex.run("UPDATE fts_format SET version = 1");
+      previousEngineIndex.close();
+
+      const recalledAgain = await call(session, "recall", { query: SECTION_BODY, budget: 2000 });
+
+      expect(recalledAgain.isError).toBe(false);
+      const recalledAgainLines = recalledAgain.text.split("\n");
+      expect(recalledAgainLines).toContain("id: billing");
+      expect(recalledAgainLines).toContain(PROBE_TERM_LABELLED);
+      expectNoRawProbeCharacter(recalledAgain.text);
     },
     E2E_TIMEOUT_MS,
   );
