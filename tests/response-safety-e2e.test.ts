@@ -9,14 +9,16 @@ import type { Corpus } from "../src/corpus";
 import { EMBEDDING_DIMENSION, EMBEDDING_MODEL } from "../src/embeddings";
 import type { EmbeddingsClient } from "../src/embeddings";
 import { initRepo, runGit } from "../src/git";
+import { writeMapSection } from "../src/map/map-store";
 import { createServer } from "../src/mcp-server";
 import { serializeNote } from "../src/note";
 
 // The wire test of the response safety contract for free text, end to end on REAL modules behind
-// the real MCP server: a retire reason and a tag carrying invisible characters are refused on
-// intake, and a reason and a tag stored before that check existed reach staging_list and recall
-// only as visible [U+XXXX] labels. The only stand-in is the embedder, and it is deterministic; the
-// only seeds are the files an older engine could have left, written straight into the corpus.
+// the real MCP server: a retire reason, a tag and a note or map anchor carrying invisible characters
+// are refused on intake, and the same values stored before that check existed reach staging_list,
+// recall, notes_list, map_list and tool errors only as visible [U+XXXX] labels. The only stand-in is
+// the embedder, and it is deterministic; the only seeds are the files an older engine could have
+// left, written straight into the corpus.
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const fixedClock = () => new Date("2026-12-18T10:00:00.000Z");
@@ -189,6 +191,102 @@ describe("text stored before the intake check reaches responses only as labels",
       expect(recalledLines).toContain(`id: ${noteId}`);
       expect(recalledLines).toContain(PROBE_TAG_LABELLED);
       expectNoRawProbeCharacter(recalled.text);
+    },
+    E2E_TIMEOUT_MS,
+  );
+});
+
+describe("an anchor with invisible characters is refused on intake and labelled on the way out", () => {
+  const ANCHOR_PROBLEM = "Error: anchor must be a single line free of control and invisible characters";
+  const PROBE_ANCHOR = `src/a${LINE_SEPARATOR}b.ts`;
+  const PROBE_ANCHOR_LABELLED = "src/a[U+2028]b.ts";
+
+  function legacyNote(noteId: string, anchors: string[], headCommit: string): string {
+    return serializeNote({
+      frontmatter: { id: noteId, type: "decision", anchors, commit: headCommit, created: "2026-12-01T10:00:00.000Z" },
+      body: `a decision ${noteId} anchored before anchors were checked`,
+    });
+  }
+
+  test(
+    "remember refuses the probe anchor and stages nothing",
+    async () => {
+      const session = await openSession();
+
+      const refused = await call(session, "remember", {
+        type: "decision",
+        body: "an anchored decision that must not be staged",
+        anchors: ["src/a.ts", PROBE_ANCHOR],
+      });
+
+      expect(refused).toEqual({ text: ANCHOR_PROBLEM, isError: true });
+      expect(stagingFiles(session.corpus)).toEqual([]);
+    },
+    E2E_TIMEOUT_MS,
+  );
+
+  test(
+    "map_put refuses an anchor with a direction override and the map stays empty",
+    async () => {
+      const session = await openSession();
+
+      const refused = await call(session, "map_put", {
+        kind: "domain",
+        id: "billing",
+        body: "Billing issues invoices.",
+        anchors: [`src/a${RIGHT_TO_LEFT_OVERRIDE}b.ts`],
+      });
+
+      expect(refused).toEqual({ text: ANCHOR_PROBLEM, isError: true });
+      expect(await call(session, "map_list", {})).toEqual({ text: "The project map is empty.", isError: false });
+    },
+    E2E_TIMEOUT_MS,
+  );
+
+  test(
+    "staging_list, notes_list and map_list carry a legacy anchor as a label and none of its raw characters",
+    async () => {
+      const session = await openSession();
+      const stagedId = ulid(40);
+      const acceptedId = ulid(41);
+      writeFileSync(join(session.corpus.stagingDir, `${stagedId}.md`), legacyNote(stagedId, [PROBE_ANCHOR], session.headCommit));
+      writeFileSync(join(session.corpus.notesDir, `${acceptedId}.md`), legacyNote(acceptedId, [PROBE_ANCHOR], session.headCommit));
+      writeMapSection(session.corpus, {
+        frontmatter: { id: "billing", kind: "domain", anchors: [PROBE_ANCHOR], depends_on: [], terms: [], commit: "abc1234" },
+        body: "Billing anchored before anchors were checked.",
+      });
+
+      const listed = await call(session, "staging_list", {});
+      const shown = await call(session, "notes_list", { id: acceptedId });
+      const mapped = await call(session, "map_list", { anchors: true });
+
+      expect(listed.isError).toBe(false);
+      const listedLines = listed.text.split("\n");
+      expect(listedLines).toContain(`anchors: ${PROBE_ANCHOR_LABELLED} [missing]`);
+      expect(listedLines.filter((line) => line.startsWith(`warning: anchor ${PROBE_ANCHOR_LABELLED} `)).length).toBe(1);
+      expectNoRawProbeCharacter(listed.text);
+      expect(shown.isError).toBe(false);
+      expect(shown.text.split("\n")).toContain(`anchors: ${PROBE_ANCHOR_LABELLED}`);
+      expectNoRawProbeCharacter(shown.text);
+      expect(mapped).toEqual({ text: `billing [domain] commit abc1234 anchors: ${PROBE_ANCHOR_LABELLED}`, isError: false });
+    },
+    E2E_TIMEOUT_MS,
+  );
+
+  test(
+    "anchor_repair echoes an old anchor the note lacks only as a label",
+    async () => {
+      const session = await openSession();
+      const noteId = ulid(42);
+      writeFileSync(join(session.corpus.notesDir, `${noteId}.md`), legacyNote(noteId, ["src/a.ts"], session.headCommit));
+
+      const refused = await call(session, "anchor_repair", {
+        id: noteId,
+        old_anchor: `src/a${NEXT_LINE}b.ts`,
+        new_anchor: "src/a.ts",
+      });
+
+      expect(refused).toEqual({ text: `Error: note ${noteId} does not anchor src/a[U+0085]b.ts`, isError: true });
     },
     E2E_TIMEOUT_MS,
   );
