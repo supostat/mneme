@@ -112,7 +112,8 @@ function notePath(directory: string, id: string): string {
 
 export async function remember(deps: StagingDeps, input: RememberInput): Promise<RememberResult> {
   assertCleanNoteBody(input.body);
-  requireCleanTags(input.tags ?? []);
+  requireCleanValues("tag", input.tags ?? []);
+  requireCleanValues("anchor", input.anchors);
   const commit = await resolveHead(deps.projectRoot);
   const noteId = deps.idFactory();
   if (!isNoteId(noteId)) {
@@ -125,12 +126,13 @@ export async function remember(deps: StagingDeps, input: RememberInput): Promise
   return stageNote(deps, noteId, commit, input, classification);
 }
 
-// A tag reaches staging_list, the recall body and the bundle header, so the response rule is held
-// at the door, before dedup and before anything is written. The note grammar stays lenient: a tag
-// stored before this door existed must still read, retire and render (neutralized).
-function requireCleanTags(tags: string[]): void {
-  for (const tag of tags) {
-    const problem = singleLineProblem("tag", tag);
+// Tags and anchors reach tool responses (staging_list, the recall body, the bundle header, map and
+// sweep lines), so the response rule is held at the door, before dedup and before anything is
+// written — and before validateAnchor, whose refusals echo the value. The note grammar stays
+// lenient: a value stored before this door existed must still read, retire and render (neutralized).
+function requireCleanValues(subject: string, values: string[]): void {
+  for (const value of values) {
+    const problem = singleLineProblem(subject, value);
     if (problem !== null) {
       throw new StagingError(problem);
     }

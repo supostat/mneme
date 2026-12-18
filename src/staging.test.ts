@@ -849,6 +849,85 @@ describe("remember refuses a tag a response cannot carry", () => {
   });
 });
 
+describe("remember refuses an anchor a response cannot carry", () => {
+  const LINE_SEPARATOR = String.fromCodePoint(0x2028);
+  const DIRTY_ANCHOR = `src/a${LINE_SEPARATOR}b.ts`;
+  const ANCHOR_PROBLEM = "anchor must be a single line free of control and invisible characters";
+
+  test("an anchor with a line separator is refused before anything is staged or logged", async () => {
+    const projectRoot = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient(), sequentialIds());
+
+    await expect(
+      remember(deps, { type: "decision", body: "anchored note", anchors: ["src/a.ts", DIRTY_ANCHOR], source: "mcp" }),
+    ).rejects.toThrow(new StagingError(ANCHOR_PROBLEM));
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+    expect(eventsOfType(deps.corpus, "remember")).toEqual([]);
+  });
+
+  test("a dirty anchor on a duplicate body is refused too, before dedup could answer noop", async () => {
+    const projectRoot = await buildProjectRepo();
+    const body = "payment refund ledger reconciliation nightly";
+    const deps = await makeDeps(projectRoot, bagClient(), sequentialIds());
+    await remember(deps, { type: "pattern", body, anchors: ["src/a.ts"], source: "mcp" });
+    await stagingResolve(deps, ulid(0), "accept");
+
+    await expect(
+      remember(deps, { type: "pattern", body, anchors: [DIRTY_ANCHOR], source: "mcp" }),
+    ).rejects.toThrow(new StagingError(ANCHOR_PROBLEM));
+    expect(eventsOfType(deps.corpus, "remember").length).toBe(1);
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+  });
+
+  test("an anchor of spaces alone is refused as blank", async () => {
+    const projectRoot = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient(), sequentialIds());
+
+    await expect(
+      remember(deps, { type: "decision", body: "blank anchor", anchors: ["   "], source: "mcp" }),
+    ).rejects.toThrow(new StagingError("anchor must not be blank"));
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+  });
+
+  test("an absolute anchor with a line separator is refused for the character, its value never echoed", async () => {
+    const projectRoot = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient(), sequentialIds());
+
+    await expect(
+      remember(deps, { type: "decision", body: "absolute anchor", anchors: [`/a${LINE_SEPARATOR}b.ts`], source: "mcp" }),
+    ).rejects.toThrow(new StagingError(ANCHOR_PROBLEM));
+  });
+
+  test("a note whose anchor was stored before the door still reads, accepts and retires", async () => {
+    const projectRoot = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient(), sequentialIds());
+    const legacyId = ulid(20);
+    writeFileSync(
+      join(deps.corpus.stagingDir, `${legacyId}.md`),
+      serializeNote({
+        frontmatter: {
+          id: legacyId,
+          type: "decision",
+          anchors: [DIRTY_ANCHOR],
+          commit: "0".repeat(40),
+          created: CLOCK_START,
+        },
+        body: "a decision staged before anchors were checked",
+      }),
+    );
+
+    expect((await stagingResolve(deps, legacyId, "accept")).outcome).toBe("accepted");
+    const accepted = parseNote(readFileSync(join(deps.corpus.notesDir, `${legacyId}.md`), "utf8"));
+    expect(accepted.frontmatter.anchors).toEqual([DIRTY_ANCHOR]);
+
+    const retire = noteRetire(deps, legacyId, "the decision was reverted");
+    expect((await stagingResolve(deps, retire.requestId, "accept")).outcome).toBe("retired");
+    const retired = parseNote(readFileSync(join(deps.corpus.notesDir, `${legacyId}.md`), "utf8"));
+    expect(retired.frontmatter.retired).toBe(true);
+    expect(retired.frontmatter.anchors).toEqual([DIRTY_ANCHOR]);
+  });
+});
+
 describe("stagingList dedup honesty", () => {
   const targetBody = "original decision rationale";
   const newBody = "revised decision rationale";

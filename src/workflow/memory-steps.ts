@@ -14,7 +14,7 @@ import { neutralizeForResponse } from "../response-text";
 import { findForbiddenMarkup } from "../sanitize-body";
 import { remember } from "../staging";
 import type { RememberResult, StagingDeps } from "../staging";
-import { assertArtifactBodiesFit, rememberInputFrom, validateArtifact } from "./harvest-artifacts";
+import { assertArtifactAnchorsValid, assertArtifactBodiesFit, rememberInputFrom, validateArtifact } from "./harvest-artifacts";
 import type { PhaseArtifact } from "./harvest-artifacts";
 
 // Memory lifecycle execution runs BESIDE the reducer, never inside it (the gate-runner seam): the
@@ -121,8 +121,8 @@ export function formatRecallBundle(bundle: RecallBundle): string {
   return appendGapNotice([notice, ...blocks].join("\n"), bundle.gap);
 }
 
-// Every artifact is checked — structure, body length, foreign markup — before the first remember, so
-// a refused harvest stages nothing at all rather than the artifacts that happened to come first.
+// Every artifact is checked — structure, body length, foreign markup, anchors — before the first
+// remember, so a refused harvest stages nothing at all rather than the artifacts that came first.
 export async function harvestPhase(
   deps: StagingDeps,
   artifacts: PhaseArtifact[],
@@ -131,6 +131,7 @@ export async function harvestPhase(
     validateArtifact(artifact);
   }
   assertArtifactBodiesFit(artifacts);
+  assertArtifactAnchorsValid(artifacts);
   const results: RememberResult[] = [];
   for (const artifact of artifacts) {
     results.push(await remember(deps, rememberInputFrom(artifact)));

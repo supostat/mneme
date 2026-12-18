@@ -193,6 +193,11 @@ export async function noteReanchor(
   if (!target.frontmatter.anchors.includes(oldAnchor)) {
     throw new CurationError(`note ${targetId} does not anchor ${oldAnchor}`);
   }
+  // The old anchor is only matched against the note: a stored anchor a response cannot carry is
+  // repaired exactly here, so only the new one meets the response rule — before validateAnchor,
+  // whose refusals echo the value.
+  const newAnchorProblem = singleLineProblem("new anchor", newAnchor);
+  if (newAnchorProblem !== null) throw new CurationError(newAnchorProblem);
   validateAnchor(newAnchor);
   const context = await createLivenessContext(deps.projectRoot);
   const [oldLiveness] = await resolveAnchorLiveness(context, [oldAnchor]);

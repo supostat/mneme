@@ -6,6 +6,7 @@ import type { Corpus } from "../corpus";
 import { commitPaths, trackedPaths } from "../corpus-git";
 import { refreshIndexAfterDecision } from "../index-refresh";
 import type { IndexRefresh } from "../index-refresh";
+import { singleLineProblem } from "../response-text";
 import { rebuildDeps, resolveHead } from "../staging";
 import type { StagingDeps } from "../staging";
 import { MAP_SECTION_KINDS, isMapSectionId, parseMapSection, serializeMapSection } from "./map-section";
@@ -86,6 +87,7 @@ export interface MapAnchorsEntry {
 export const MAP_LIST_FORMS_REFUSAL = "pass id or anchors: true, not both";
 
 export async function mapPut(deps: StagingDeps, input: MapPutInput): Promise<MapWriteResult> {
+  requireCleanAnchors(input.anchors);
   const commit = await resolveHead(deps.projectRoot);
   // The document is assembled and parsed back as the exact text the store will hold: what the
   // parser accepts is what lands on disk, so a put can never write a section a rebuild would refuse.
@@ -215,6 +217,16 @@ export function showMapSection(corpus: Corpus, id: string): MapSection {
 
 // One id space for both kinds: a put that would shadow the other kind's section is refused — the
 // caller deletes first, so a section never exists twice under one id.
+// Anchors reach map_list, so the response rule is held at the door — before the section grammar,
+// whose anchor refusals echo the value, and before anything is written. The grammar stays lenient:
+// a section stored before this door existed still reads and is replaced by a put of the same id.
+function requireCleanAnchors(anchors: string[]): void {
+  for (const anchor of anchors) {
+    const problem = singleLineProblem("anchor", anchor);
+    if (problem !== null) throw new MapToolError(problem);
+  }
+}
+
 function requireNoKindConflict(existing: MapSection[], section: MapSection): void {
   const { id, kind } = section.frontmatter;
   const other = existing.find((stored) => stored.frontmatter.id === id && stored.frontmatter.kind !== kind);

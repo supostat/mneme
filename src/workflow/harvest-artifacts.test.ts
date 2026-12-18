@@ -4,6 +4,7 @@ import {
   HARVEST_BODY_LIMIT_RULE,
   HARVEST_SOURCE,
   HarvestArtifactError,
+  assertArtifactAnchorsValid,
   assertArtifactBodiesFit,
   rememberInputFrom,
 } from "./harvest-artifacts";
@@ -104,6 +105,44 @@ describe("assertArtifactBodiesFit", () => {
     expect(HARVEST_BODY_LIMIT_RULE).toBe(
       "each harvest artifact's body — its template prefix included — must fit 1500 code points; " +
         "an artifact over it refuses the whole harvest and nothing is staged",
+    );
+  });
+});
+
+describe("assertArtifactAnchorsValid", () => {
+  const RIGHT_TO_LEFT_OVERRIDE = String.fromCodePoint(0x202e);
+  const clean: PhaseArtifact = { kind: "decision", decision: "fine", rationale: "fine", anchors: ["src/a.ts"] };
+
+  function withAnchors(anchors: string[]): PhaseArtifact {
+    return { kind: "decision", decision: "d", rationale: "r", anchors };
+  }
+
+  test("clean, repository-relative anchors pass", () => {
+    expect(() => assertArtifactAnchorsValid([clean, withAnchors(["src/b.ts", "docs/c.md"])])).not.toThrow();
+  });
+
+  test("an anchor with an invisible character is refused by the response rule, naming the artifact's position", () => {
+    const dirty = withAnchors(["src/a.ts", `src/a${RIGHT_TO_LEFT_OVERRIDE}b.ts`]);
+
+    expect(() => assertArtifactAnchorsValid([clean, dirty])).toThrow(HarvestArtifactError);
+    expect(() => assertArtifactAnchorsValid([clean, dirty])).toThrow(
+      "harvest artifact 2 (decision): anchor must be a single line free of control and invisible characters; " +
+        "nothing was staged",
+    );
+  });
+
+  test("an anchor the note grammar refuses is refused here too, before any remember", () => {
+    expect(() => assertArtifactAnchorsValid([clean, withAnchors(["/abs.ts"])])).toThrow(
+      "harvest artifact 2 (decision): anchor must be repository-relative: /abs.ts; nothing was staged",
+    );
+  });
+
+  test("an absolute anchor with an invisible character is refused for the character, its value never echoed", () => {
+    const dirtyAbsolute = withAnchors([`/a${LINE_SEPARATOR}b.ts`]);
+
+    expect(() => assertArtifactAnchorsValid([dirtyAbsolute])).toThrow(
+      "harvest artifact 1 (decision): anchor must be a single line free of control and invisible characters; " +
+        "nothing was staged",
     );
   });
 });

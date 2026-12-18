@@ -802,6 +802,41 @@ describe("harvestPhase refuses the whole harvest before staging anything", () =>
     expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
     expect(rememberEventCount(deps)).toBe(0);
   });
+
+  test("a dirty anchor in the second artifact leaves staging empty and logs no remember", async () => {
+    const { projectRoot } = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient());
+    const dirtyAnchor: PhaseArtifact = {
+      kind: "decision",
+      decision: "use sqlite",
+      rationale: "a disposable cache",
+      anchors: [`src/a${String.fromCodePoint(0x202e)}b.ts`],
+    };
+
+    await expect(harvestPhase(deps, [GOOD[0]!, dirtyAnchor])).rejects.toThrow(
+      "harvest artifact 2 (decision): anchor must be a single line free of control and invisible characters; " +
+        "nothing was staged",
+    );
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+    expect(rememberEventCount(deps)).toBe(0);
+  });
+
+  test("an absolute anchor in the second artifact leaves staging empty and logs no remember", async () => {
+    const { projectRoot } = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient());
+    const absolute: PhaseArtifact = {
+      kind: "decision",
+      decision: "use sqlite",
+      rationale: "a disposable cache",
+      anchors: ["/abs.ts"],
+    };
+
+    await expect(harvestPhase(deps, [GOOD[0]!, absolute])).rejects.toThrow(
+      "harvest artifact 2 (decision): anchor must be repository-relative: /abs.ts; nothing was staged",
+    );
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+    expect(rememberEventCount(deps)).toBe(0);
+  });
 });
 
 describe("harvestPhase dedup rejection", () => {

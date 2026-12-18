@@ -619,7 +619,13 @@ function requireValidRecallAnchors(definition: RunDefinition, recallAnchors: Rec
   }
 }
 
+// The response rule goes before validateAnchor, whose refusals echo the value: a refused anchor is
+// never repeated raw in the error text.
 function requireValidRecallAnchor(phaseId: string, anchor: string): void {
+  const lineProblem = singleLineProblem("anchor", anchor);
+  if (lineProblem !== null) {
+    throw new WorkflowToolError(`recall_anchors for phase "${phaseId}": ${lineProblem}`);
+  }
   try {
     validateAnchor(anchor);
   } catch (error) {

@@ -275,6 +275,53 @@ describe("mapPut", () => {
     expect(readEvents(deps.corpus.eventsDir)).toEqual([]);
   });
 
+  test("an anchor a response cannot carry is refused before anything is written, its value never echoed", async () => {
+    const { deps } = await makeWorkbench();
+    const anchorProblem = "anchor must be a single line free of control and invisible characters";
+    const refused: Array<{ anchor: string; message: string }> = [
+      { anchor: `src/a${String.fromCodePoint(0xfeff)}b.ts`, message: anchorProblem },
+      // Absolute as well: the section grammar's refusal would repeat it, the response rule goes first.
+      { anchor: `/a${String.fromCodePoint(0x2028)}b.ts`, message: anchorProblem },
+      { anchor: "   ", message: "anchor must not be blank" },
+    ];
+
+    for (const { anchor, message } of refused) {
+      const failure = await mapPut(deps, { ...BILLING, anchors: ["src/a.ts", anchor] }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(MapToolError);
+      expect((failure as Error).message).toBe(message);
+    }
+
+    expect(existsSync(domainFile(deps, "billing"))).toBe(false);
+    expect(await corpusSubjects(deps)).toEqual([]);
+    expect(readEvents(deps.corpus.eventsDir)).toEqual([]);
+  });
+
+  test("a section whose anchor was stored before the door still reads, and a put of its id replaces it", async () => {
+    const { deps, projectHead } = await makeWorkbench();
+    const legacyAnchor = `src/a${String.fromCodePoint(0x2028)}b.ts`;
+    writeMapSection(deps.corpus, {
+      frontmatter: { id: "billing", kind: "domain", anchors: [legacyAnchor], depends_on: [], terms: [], commit: "abc1234" },
+      body: "Billing anchored before anchors were checked.",
+    });
+    await runGit(deps.corpus.corpusDir, ["add", "."]);
+    await runGit(deps.corpus.corpusDir, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "legacy"]);
+
+    expect(showMapSection(deps.corpus, "billing").frontmatter.anchors).toEqual([legacyAnchor]);
+    expect((await mapList(deps)).entries.map((entry) => entry.id)).toEqual(["billing"]);
+    expect(listMapAnchors(deps.corpus).map((entry) => entry.anchors)).toEqual([[legacyAnchor]]);
+
+    await mapPut(deps, BILLING);
+
+    expect(showMapSection(deps.corpus, "billing").frontmatter).toEqual({
+      id: "billing",
+      kind: "domain",
+      anchors: ["src/a.ts"],
+      depends_on: [],
+      terms: ["invoice", "ledger"],
+      commit: projectHead,
+    });
+  });
+
   test("a rebuild that fails after the commit reports index.rebuilt = false and logs rebuild_failed", async () => {
     const { deps } = await makeWorkbench();
     mkdirSync(deps.corpus.indexPath);

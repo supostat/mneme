@@ -1170,6 +1170,26 @@ describe("workflow input validation", () => {
     expect(eventsOfType(events, "workflow_run_started").length).toBe(0);
   });
 
+  test("workflow_start refuses a recall_anchors value a response cannot carry, never echoing it", async () => {
+    const bench = await makeWorkbench();
+    const lineSeparator = String.fromCodePoint(0x2028);
+
+    // The absolute one would fail the anchor grammar too, whose refusal repeats the value: the
+    // response rule goes first, so neither answer carries the anchor.
+    for (const dirtyAnchor of [`src/a${lineSeparator}b.ts`, `/a${lineSeparator}b.ts`]) {
+      const result = await bench.client.callTool({
+        name: "workflow_start",
+        arguments: { ...startArgs([phaseText("phase-one")]), recall_anchors: { "phase-one": [dirtyAnchor] } },
+      });
+      expect(result.isError).toBe(true);
+      expect((result.content as Array<{ text: string }>)[0]!.text).toBe(
+        'Error: recall_anchors for phase "phase-one": anchor must be a single line free of control and invisible characters',
+      );
+    }
+    const events = await loggedEvents(bench);
+    expect(eventsOfType(events, "workflow_run_started").length).toBe(0);
+  });
+
   test("workflow_start on a detached HEAD is an error", async () => {
     const bench = await makeWorkbench();
     await runGit(bench.projectRoot, ["checkout", "-q", "--detach"]);

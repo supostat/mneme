@@ -1,4 +1,5 @@
-import { MAX_BODY_CODE_POINTS } from "../note";
+import { MAX_BODY_CODE_POINTS, NoteValidationError, validateAnchor } from "../note";
+import { singleLineProblem } from "../response-text";
 import { findForbiddenMarkup } from "../sanitize-body";
 import type { RememberInput } from "../staging";
 
@@ -63,6 +64,34 @@ export function assertArtifactBodiesFit(artifacts: PhaseArtifact[]): void {
       );
     }
   });
+}
+
+// The two anchor checks remember applies, run up front over the whole harvest: an anchor refused in
+// a later artifact refuses every artifact, never just the ones after it. The response rule goes
+// first, so validateAnchor — whose refusals echo the value — only ever sees a clean anchor.
+export function assertArtifactAnchorsValid(artifacts: PhaseArtifact[]): void {
+  artifacts.forEach((artifact, index) => {
+    for (const anchor of artifact.anchors) {
+      const problem = anchorProblem(anchor);
+      if (problem !== null) {
+        throw new HarvestArtifactError(
+          `harvest artifact ${index + 1} (${artifact.kind}): ${problem}; nothing was staged`,
+        );
+      }
+    }
+  });
+}
+
+function anchorProblem(anchor: string): string | null {
+  const lineProblem = singleLineProblem("anchor", anchor);
+  if (lineProblem !== null) return lineProblem;
+  try {
+    validateAnchor(anchor);
+    return null;
+  } catch (error) {
+    if (error instanceof NoteValidationError) return error.message;
+    throw error;
+  }
 }
 
 export function rememberInputFrom(artifact: PhaseArtifact): RememberInput {

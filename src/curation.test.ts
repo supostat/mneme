@@ -465,4 +465,40 @@ describe("anchor_repair through staging", () => {
     expect(noteOnDisk(deps.corpus, ulid(0)).frontmatter.anchors).toEqual(["src/new.ts"]);
     expect(listReanchorRequests(deps.corpus)).toEqual([]);
   });
+
+  test("a new anchor a response cannot carry is refused before git and before any request is staged", async () => {
+    const nextLine = String.fromCodePoint(0x0085);
+    const newAnchorProblem = "new anchor must be a single line free of control and invisible characters";
+    const deps = await makeDeps(
+      [{ id: ulid(0), body: "note whose anchor moved", anchors: ["src/old.ts"] }],
+      ["src/old.ts", "src/a.ts"],
+    );
+    await renameInProject(deps.projectRoot, "src/old.ts", "src/new.ts");
+
+    await expect(
+      noteReanchor(deps, ulid(0), "src/old.ts", `src/a${nextLine}b.ts`, null, "manual"),
+    ).rejects.toThrow(new CurationError(newAnchorProblem));
+    // An absolute path is refused for the character first, so its value is never echoed.
+    await expect(
+      noteReanchor(deps, ulid(0), "src/old.ts", `/a${nextLine}b.ts`, null, "manual"),
+    ).rejects.toThrow(new CurationError(newAnchorProblem));
+    expect(listReanchorRequests(deps.corpus)).toEqual([]);
+    expect(countStagedNotes(deps.corpus)).toBe(0);
+    expect(eventsOfType(deps.corpus, "note_reanchor_staged")).toEqual([]);
+  });
+
+  test("an old anchor stored before the door is repaired by a re-anchor onto a clean path", async () => {
+    const legacyAnchor = `src/a${String.fromCodePoint(0x2028)}b.ts`;
+    const deps = await makeDeps(
+      [{ id: ulid(0), body: "note anchored before anchors were checked", anchors: [legacyAnchor] }],
+      ["src/a.ts"],
+    );
+
+    const staged = await noteReanchor(deps, ulid(0), legacyAnchor, "src/a.ts", null, "manual");
+
+    expect(listReanchorRequests(deps.corpus).map((request) => request.oldAnchor)).toEqual([legacyAnchor]);
+    const result = await stagingResolve(deps, staged.requestId, "accept");
+    expect(result.outcome).toBe("reanchored");
+    expect(noteOnDisk(deps.corpus, ulid(0)).frontmatter.anchors).toEqual(["src/a.ts"]);
+  });
 });
