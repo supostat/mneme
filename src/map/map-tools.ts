@@ -87,7 +87,8 @@ export interface MapAnchorsEntry {
 export const MAP_LIST_FORMS_REFUSAL = "pass id or anchors: true, not both";
 
 export async function mapPut(deps: StagingDeps, input: MapPutInput): Promise<MapWriteResult> {
-  requireCleanAnchors(input.anchors);
+  requireCleanValues("anchor", input.anchors);
+  requireCleanValues("term", input.terms ?? []);
   const commit = await resolveHead(deps.projectRoot);
   // The document is assembled and parsed back as the exact text the store will hold: what the
   // parser accepts is what lands on disk, so a put can never write a section a rebuild would refuse.
@@ -215,18 +216,19 @@ export function showMapSection(corpus: Corpus, id: string): MapSection {
   return section;
 }
 
-// One id space for both kinds: a put that would shadow the other kind's section is refused — the
-// caller deletes first, so a section never exists twice under one id.
-// Anchors reach map_list, so the response rule is held at the door — before the section grammar,
-// whose anchor refusals echo the value, and before anything is written. The grammar stays lenient:
-// a section stored before this door existed still reads and is replaced by a put of the same id.
-function requireCleanAnchors(anchors: string[]): void {
-  for (const anchor of anchors) {
-    const problem = singleLineProblem("anchor", anchor);
+// Anchors and terms reach map_list, recall and the phase bundle, so the response rule is held at the
+// door — before the section grammar, whose refusals echo the value, and before anything is written.
+// The grammar stays lenient: a section stored before this door existed still reads and is replaced
+// by a put of the same id.
+function requireCleanValues(subject: string, values: string[]): void {
+  for (const value of values) {
+    const problem = singleLineProblem(subject, value);
     if (problem !== null) throw new MapToolError(problem);
   }
 }
 
+// One id space for both kinds: a put that would shadow the other kind's section is refused — the
+// caller deletes first, so a section never exists twice under one id.
 function requireNoKindConflict(existing: MapSection[], section: MapSection): void {
   const { id, kind } = section.frontmatter;
   const other = existing.find((stored) => stored.frontmatter.id === id && stored.frontmatter.kind !== kind);

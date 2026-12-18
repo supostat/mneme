@@ -322,6 +322,60 @@ describe("mapPut", () => {
     });
   });
 
+  test("a term a response cannot carry is refused before anything is written, its value never echoed", async () => {
+    const { deps } = await makeWorkbench();
+    const termProblem = "term must be a single line free of control and invisible characters";
+    const refused: Array<{ term: string; message: string }> = [
+      { term: `in${String.fromCodePoint(0x202e)}voice`, message: termProblem },
+      { term: `in${String.fromCodePoint(0x200b)}voice`, message: termProblem },
+      { term: `in${String.fromCodePoint(0x0009)}voice`, message: termProblem },
+      { term: "   ", message: "term must not be blank" },
+    ];
+
+    for (const { term, message } of refused) {
+      const failure = await mapPut(deps, { ...BILLING, terms: ["invoice", term] }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(MapToolError);
+      expect((failure as Error).message).toBe(message);
+    }
+
+    expect(existsSync(domainFile(deps, "billing"))).toBe(false);
+    expect(await corpusSubjects(deps)).toEqual([]);
+    expect(readEvents(deps.corpus.eventsDir)).toEqual([]);
+  });
+
+  test("a put with both a dirty anchor and a dirty term names the anchor: anchors are checked first", async () => {
+    const { deps } = await makeWorkbench();
+
+    const failure = await mapPut(deps, {
+      ...BILLING,
+      anchors: [`src/a${String.fromCodePoint(0xfeff)}b.ts`],
+      terms: [`in${String.fromCodePoint(0x202e)}voice`],
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(MapToolError);
+    expect((failure as Error).message).toBe("anchor must be a single line free of control and invisible characters");
+    expect(existsSync(domainFile(deps, "billing"))).toBe(false);
+    expect(readEvents(deps.corpus.eventsDir)).toEqual([]);
+  });
+
+  test("a section whose term was stored before the door still reads, and a put of its id replaces it", async () => {
+    const { deps } = await makeWorkbench();
+    const legacyTerm = `in${String.fromCodePoint(0x202e)}voice`;
+    writeMapSection(deps.corpus, {
+      frontmatter: { id: "billing", kind: "domain", anchors: ["src/a.ts"], depends_on: [], terms: [legacyTerm], commit: "abc1234" },
+      body: "Billing named before terms were checked.",
+    });
+    await runGit(deps.corpus.corpusDir, ["add", "."]);
+    await runGit(deps.corpus.corpusDir, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "legacy"]);
+
+    expect(showMapSection(deps.corpus, "billing").frontmatter.terms).toEqual([legacyTerm]);
+    expect((await mapList(deps)).entries.map((entry) => entry.id)).toEqual(["billing"]);
+
+    await mapPut(deps, { ...BILLING, terms: ["invoice"] });
+
+    expect(showMapSection(deps.corpus, "billing").frontmatter.terms).toEqual(["invoice"]);
+  });
+
   test("a rebuild that fails after the commit reports index.rebuilt = false and logs rebuild_failed", async () => {
     const { deps } = await makeWorkbench();
     mkdirSync(deps.corpus.indexPath);
