@@ -52,6 +52,8 @@ docs/*
 !docs/HANDOFF-RUN-SPEC.md
 # Same reason: tests/handoff-migrate-replace.test.ts pins the workflow_migrate replacement and holder lines.
 !docs/HANDOFF-MIGRATE-REPLACE.md
+# Same reason: tests/handoff-gameplan-no-loss.test.ts pins the spec-parsing refusal and the phase-file lines.
+!docs/HANDOFF-GAMEPLAN-NO-LOSS.md
 
 # analytics package (generated, local-only)
 mneme-analytics/
