@@ -22,7 +22,10 @@ scripts/bench/datasets/
 coverage/
 .env
 .env.*
-.claude
+# Project skills travel with the repository (tests/engine-handoff-skill.test.ts checks this);
+# the rest of .claude, settings.local.json included, stays local.
+.claude/*
+!.claude/skills/
 .dev-vault
 .vscode
 .mcp.json
