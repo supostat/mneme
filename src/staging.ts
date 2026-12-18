@@ -9,6 +9,7 @@ import type { EmbeddingsClient } from "./embeddings";
 import type { EventWriter } from "./events";
 import { serializeNote, parseNote, isNoteId } from "./note";
 import type { Note, NoteFrontmatter, NoteType } from "./note";
+import { singleLineProblem } from "./response-text";
 import { assertCleanNoteBody } from "./sanitize-body";
 import { classifyCandidate } from "./dedup";
 import { judgeNeighbor } from "./dedup-judge";
@@ -111,6 +112,7 @@ function notePath(directory: string, id: string): string {
 
 export async function remember(deps: StagingDeps, input: RememberInput): Promise<RememberResult> {
   assertCleanNoteBody(input.body);
+  requireCleanTags(input.tags ?? []);
   const commit = await resolveHead(deps.projectRoot);
   const noteId = deps.idFactory();
   if (!isNoteId(noteId)) {
@@ -121,6 +123,18 @@ export async function remember(deps: StagingDeps, input: RememberInput): Promise
     return dedupeNoop(deps, noteId, input, classification.neighborId, classification.similarity);
   }
   return stageNote(deps, noteId, commit, input, classification);
+}
+
+// A tag reaches staging_list, the recall body and the bundle header, so the response rule is held
+// at the door, before dedup and before anything is written. The note grammar stays lenient: a tag
+// stored before this door existed must still read, retire and render (neutralized).
+function requireCleanTags(tags: string[]): void {
+  for (const tag of tags) {
+    const problem = singleLineProblem("tag", tag);
+    if (problem !== null) {
+      throw new StagingError(problem);
+    }
+  }
 }
 
 // The project HEAD every corpus write pins as its drift base — a note's frontmatter commit and a

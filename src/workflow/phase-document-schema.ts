@@ -1,3 +1,8 @@
+import {
+  containsControlOrInvisibleCharacter,
+  containsControlOrInvisibleCharacterBesidesLineFeed,
+} from "../response-text";
+
 export class PhaseDocumentValidationError extends Error {}
 
 // timeoutSeconds is the author's explicit gate limit from the fence info string; null means the
@@ -44,58 +49,6 @@ export const KNOWLEDGE_HEADER = "## Knowledge";
 export const SECTION_HEADER_PREFIX = "## ";
 export const BULLET_PREFIX = "- ";
 export const COMMAND_FENCE = "```";
-
-type CodePointRange = readonly [number, number];
-
-const C0_CONTROLS: CodePointRange = [0x0000, 0x001f];
-const C0_CONTROLS_BEFORE_LINE_FEED: CodePointRange = [0x0000, 0x0009];
-const C0_CONTROLS_AFTER_LINE_FEED: CodePointRange = [0x000b, 0x001f];
-const DELETE_AND_C1_CONTROLS: CodePointRange = [0x007f, 0x009f];
-const SOFT_HYPHEN: CodePointRange = [0x00ad, 0x00ad];
-const ARABIC_LETTER_MARK: CodePointRange = [0x061c, 0x061c];
-const MONGOLIAN_VOWEL_SEPARATOR: CodePointRange = [0x180e, 0x180e];
-const ZERO_WIDTH_CHARACTERS_AND_DIRECTIONAL_MARKS: CodePointRange = [0x200b, 0x200f];
-const LINE_SEPARATORS_AND_BIDI_EMBEDDING_CONTROLS: CodePointRange = [0x2028, 0x202e];
-const WORD_JOINER_AND_INVISIBLE_OPERATORS: CodePointRange = [0x2060, 0x2064];
-const BIDI_ISOLATES: CodePointRange = [0x2066, 0x2069];
-const ZERO_WIDTH_NO_BREAK_SPACE: CodePointRange = [0xfeff, 0xfeff];
-const INTERLINEAR_ANNOTATION_CONTROLS: CodePointRange = [0xfff9, 0xfffb];
-const TAG_CHARACTERS: CodePointRange = [0xe0000, 0xe007f];
-
-const INVISIBLE_BEYOND_C0_RANGES: readonly CodePointRange[] = [
-  DELETE_AND_C1_CONTROLS,
-  SOFT_HYPHEN,
-  ARABIC_LETTER_MARK,
-  MONGOLIAN_VOWEL_SEPARATOR,
-  ZERO_WIDTH_CHARACTERS_AND_DIRECTIONAL_MARKS,
-  LINE_SEPARATORS_AND_BIDI_EMBEDDING_CONTROLS,
-  WORD_JOINER_AND_INVISIBLE_OPERATORS,
-  BIDI_ISOLATES,
-  ZERO_WIDTH_NO_BREAK_SPACE,
-  INTERLINEAR_ANNOTATION_CONTROLS,
-  TAG_CHARACTERS,
-];
-
-function forbiddenCharacterRegex(ranges: readonly CodePointRange[]): RegExp {
-  const characterClass = ranges
-    .map(([first, last]) => `${String.fromCodePoint(first)}-${String.fromCodePoint(last)}`)
-    .join("");
-  return new RegExp(`[${characterClass}]`, "u");
-}
-
-const SINGLE_LINE_FORBIDDEN_REGEX = forbiddenCharacterRegex([
-  C0_CONTROLS,
-  ...INVISIBLE_BEYOND_C0_RANGES,
-]);
-const DESCRIPTION_FORBIDDEN_REGEX = forbiddenCharacterRegex([
-  C0_CONTROLS_BEFORE_LINE_FEED,
-  C0_CONTROLS_AFTER_LINE_FEED,
-  ...INVISIBLE_BEYOND_C0_RANGES,
-]);
-
-export function containsForbiddenCharacter(text: string): boolean {
-  return DESCRIPTION_FORBIDDEN_REGEX.test(text);
-}
 
 export interface PhaseDocumentCandidate {
   id: unknown;
@@ -180,7 +133,7 @@ function validateDescription(description: string): string {
   if (description === "") {
     return description;
   }
-  if (DESCRIPTION_FORBIDDEN_REGEX.test(description)) {
+  if (containsControlOrInvisibleCharacterBesidesLineFeed(description)) {
     throw new PhaseDocumentValidationError(
       "description must not contain control or invisible characters other than newline",
     );
@@ -276,7 +229,7 @@ function validateSingleLine(value: string, label: string): string {
   if (value.trim() === "") {
     throw new PhaseDocumentValidationError(`${label} must be non-empty`);
   }
-  if (SINGLE_LINE_FORBIDDEN_REGEX.test(value)) {
+  if (containsControlOrInvisibleCharacter(value)) {
     throw new PhaseDocumentValidationError(
       `${label} must be a single line without control or invisible characters`,
     );

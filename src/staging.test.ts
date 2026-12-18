@@ -789,6 +789,66 @@ describe("remember with tags", () => {
   });
 });
 
+describe("remember refuses a tag a response cannot carry", () => {
+  const DIRTY_TAG = `alpha${String.fromCodePoint(0x2028)}beta`;
+  const TAG_PROBLEM = "tag must be a single line free of control and invisible characters";
+
+  test("a tag with a line separator is refused before anything is staged or logged", async () => {
+    const projectRoot = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient(), sequentialIds());
+
+    await expect(
+      remember(deps, { type: "decision", body: "tagged note", anchors: ["src/a.ts"], tags: ["clean", DIRTY_TAG], source: "mcp" }),
+    ).rejects.toThrow(new StagingError(TAG_PROBLEM));
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+    expect(eventsOfType(deps.corpus, "remember")).toEqual([]);
+  });
+
+  test("a dirty tag on a duplicate body is refused too, before dedup could answer noop", async () => {
+    const projectRoot = await buildProjectRepo();
+    const body = "payment refund ledger reconciliation nightly";
+    const deps = await makeDeps(projectRoot, bagClient(), sequentialIds());
+    await remember(deps, { type: "pattern", body, anchors: ["src/a.ts"], source: "mcp" });
+    await stagingResolve(deps, ulid(0), "accept");
+
+    await expect(
+      remember(deps, { type: "pattern", body, anchors: ["src/a.ts"], tags: [DIRTY_TAG], source: "mcp" }),
+    ).rejects.toThrow(new StagingError(TAG_PROBLEM));
+    expect(eventsOfType(deps.corpus, "remember").length).toBe(1);
+    expect(readdirSync(deps.corpus.stagingDir)).toEqual([]);
+  });
+
+  test("a note whose tag was stored before the door still reads, accepts and retires", async () => {
+    const projectRoot = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, offlineClient(), sequentialIds());
+    const legacyId = ulid(20);
+    writeFileSync(
+      join(deps.corpus.stagingDir, `${legacyId}.md`),
+      serializeNote({
+        frontmatter: {
+          id: legacyId,
+          type: "decision",
+          anchors: ["src/a.ts"],
+          tags: [DIRTY_TAG],
+          commit: "0".repeat(40),
+          created: CLOCK_START,
+        },
+        body: "a decision staged before tags were checked",
+      }),
+    );
+
+    expect((await stagingResolve(deps, legacyId, "accept")).outcome).toBe("accepted");
+    const accepted = parseNote(readFileSync(join(deps.corpus.notesDir, `${legacyId}.md`), "utf8"));
+    expect(accepted.frontmatter.tags).toEqual([DIRTY_TAG]);
+
+    const retire = noteRetire(deps, legacyId, "the decision was reverted");
+    expect((await stagingResolve(deps, retire.requestId, "accept")).outcome).toBe("retired");
+    const retired = parseNote(readFileSync(join(deps.corpus.notesDir, `${legacyId}.md`), "utf8"));
+    expect(retired.frontmatter.retired).toBe(true);
+    expect(retired.frontmatter.tags).toEqual([DIRTY_TAG]);
+  });
+});
+
 describe("stagingList dedup honesty", () => {
   const targetBody = "original decision rationale";
   const newBody = "revised decision rationale";

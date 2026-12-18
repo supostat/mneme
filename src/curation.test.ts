@@ -285,6 +285,22 @@ describe("note_retire through staging", () => {
     noteRetire(deps, ulid(0), "first request");
     expect(() => noteRetire(deps, ulid(0), "second request")).toThrow(/pending retire request/);
   });
+
+  test("a reason carrying a separator, a C1 control or a bidi override is refused before anything is written", async () => {
+    const deps = await makeDeps([{ id: ulid(0), body: "live note", anchors: ["src/a.ts"] }], ["src/a.ts"]);
+    const lineSeparator = String.fromCodePoint(0x2028);
+    const nextLine = String.fromCodePoint(0x0085);
+    const rightToLeftOverride = String.fromCodePoint(0x202e);
+    const probeReason = `first${lineSeparator}second${nextLine}third${rightToLeftOverride}evil`;
+
+    expect(() => noteRetire(deps, ulid(0), probeReason)).toThrow(CurationError);
+    expect(() => noteRetire(deps, ulid(0), probeReason)).toThrow(
+      new CurationError("retire reason must be a single line free of control and invisible characters"),
+    );
+    expect(listRetireRequests(deps.corpus)).toEqual([]);
+    expect(countStagedNotes(deps.corpus)).toBe(0);
+    expect(eventsOfType(deps.corpus, "note_retire_staged")).toEqual([]);
+  });
 });
 
 describe("anchor_repair through staging", () => {

@@ -21,7 +21,6 @@ export {
   MIN_GATE_TIMEOUT_SECONDS,
   PHASE_ID_REGEX,
   PhaseDocumentValidationError,
-  containsForbiddenCharacter,
   isPhaseId,
   validatePhaseDocument,
 } from "./phase-document-schema";

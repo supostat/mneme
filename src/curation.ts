@@ -7,6 +7,7 @@ import type { ReanchorSource } from "./event-schema";
 import { readActiveNotes } from "./active-notes";
 import { isNoteId, parseNote, validateAnchor } from "./note";
 import type { Note, NoteType } from "./note";
+import { singleLineProblem } from "./response-text";
 import { isTracked } from "./staleness";
 import { appendReanchorStaged, appendRetagStaged, appendRetireStaged } from "./staging-resolve";
 import type { StagingDeps } from "./staging";
@@ -404,11 +405,9 @@ function retagPath(corpus: Corpus, requestId: string): string {
 }
 
 function requireCleanReason(reason: string): void {
-  if (reason.trim() === "") {
-    throw new CurationError("retire reason must not be blank");
-  }
-  if (/[\0-\x1f\x7f]/.test(reason)) {
-    throw new CurationError("retire reason must be a single line free of control characters");
+  const problem = singleLineProblem("retire reason", reason);
+  if (problem !== null) {
+    throw new CurationError(problem);
   }
 }
 

@@ -8,6 +8,7 @@ import { isMapSectionId } from "../map/map-section";
 import { readMapSections } from "../map/map-store";
 import { textResult } from "../mcp-rendering";
 import { isNoteId, validateAnchor } from "../note";
+import { singleLineProblem } from "../response-text";
 import { countStagedNotes } from "../staging";
 import type { StagingDeps } from "../staging";
 import type { AgentVote, Vote } from "./converge";
@@ -31,7 +32,7 @@ import {
   renderSpecHolders,
   writtenAbsolutePaths,
 } from "./migration-rendering";
-import { containsForbiddenCharacter, parsePhaseDocument } from "./phase-document";
+import { parsePhaseDocument } from "./phase-document";
 import type { PhaseDocument } from "./phase-document";
 import { buildPhaseGraph } from "./phase-graph";
 import { initialRun } from "./reducer";
@@ -484,13 +485,9 @@ function normalizeAgentVotes(votes: SubmittedAgentVote[][]): AgentVote[][] {
 // events: blank text carries no information, and line breaks or invisible characters would break
 // the one-line-per-entry render downstream.
 function requireCleanSingleLine(text: string, subject: string): void {
-  if (text.trim() === "") {
-    throw new WorkflowToolError(`${subject} must not be blank`);
-  }
-  if (text.includes("\n") || containsForbiddenCharacter(text)) {
-    throw new WorkflowToolError(
-      `${subject} must be a single line free of control and invisible characters`,
-    );
+  const problem = singleLineProblem(subject, text);
+  if (problem !== null) {
+    throw new WorkflowToolError(problem);
   }
 }
 
