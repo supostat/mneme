@@ -31,6 +31,7 @@ import type { StagingDeps } from "../src/staging";
 import { MEMORY_GAPS_LABEL } from "../src/stats";
 import { workflowStartTool } from "../src/workflow/mcp-tools";
 import { serializePhaseDocument } from "../src/workflow/phase-document";
+import { firstExampleBlock, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's setup, plan, dev and arch skills how the project map is
 // stored, written and recalled and how a memory gap is announced, so it quotes the engine's own
@@ -52,8 +53,6 @@ const MARKERS = [
   "HANDOFF-MAP-GAP",
   "HANDOFF-MAP-SKILLS",
 ];
-const SECTION_HEADING_PREFIX = "## ";
-const CODE_FENCE = "```";
 const MAP_TOOL_PREFIX = "map_";
 const MAP_FENCE_BEGIN = new RegExp(`^----- ${MAP_FENCE_BEGIN_LABEL} ([0-9a-f]{16}) -----$`);
 const KIND_LINE_PREFIX = "kind: ";
@@ -88,26 +87,6 @@ function contractStrings(): string[] {
     MAP_LIST_BODIES_HINT,
     MEMORY_GAPS_LABEL,
   ];
-}
-
-function recallSectionLines(document: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(RECALL_MARKER));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${RECALL_MARKER} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
-}
-
-// The first code block of the recall section, between its opening and closing fence.
-function exampleBlock(sectionLines: string[]): string[] {
-  const open = sectionLines.findIndex((line) => line.startsWith(CODE_FENCE));
-  const close = sectionLines.findIndex((line, index) => index > open && line === CODE_FENCE);
-  if (open === -1 || close === -1) {
-    throw new Error("the recall section shows no example block");
-  }
-  return sectionLines.slice(open + 1, close);
 }
 
 interface RoundTrip {
@@ -491,7 +470,7 @@ describe("HANDOFF-MAP contract coverage", () => {
   });
 
   test("the example recall answer opens with a map block whose kind and notes precede the body, then a note block under the same nonce", () => {
-    const block = exampleBlock(recallSectionLines(handoffDocument()));
+    const block = firstExampleBlock(sectionLines(handoffDocument(), RECALL_MARKER));
     const nonce = MAP_FENCE_BEGIN.exec(block[0] ?? "")?.[1];
     if (nonce === undefined) {
       throw new Error("the example block does not open with a map fence");

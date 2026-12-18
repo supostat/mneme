@@ -21,6 +21,7 @@ import { parsePhaseDocument } from "../src/workflow/phase-document";
 import { buildPhaseGraph } from "../src/workflow/phase-graph";
 import { runAbandonedPayload, runStartedPayload } from "../src/workflow/run-payloads";
 import type { RunProvenance } from "../src/workflow/run-payloads";
+import { exampleBlocks, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's migrate, plan and dev skills what workflow_migrate now
 // answers when a re-migrated spec changes or drops a phase, so it quotes the engine's own texts.
@@ -37,8 +38,6 @@ const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-MIGRATE-REPLACE.md");
 const GITIGNORE_PATH = join(REPO_ROOT, ".gitignore");
 const SHAPE_MARKER = "<!-- HANDOFF-MIGRATE-REPLACE-SHAPE -->";
 const SKILLS_MARKER = "<!-- HANDOFF-MIGRATE-REPLACE-SKILLS -->";
-const SECTION_HEADING_PREFIX = "## ";
-const CODE_FENCE = "```";
 const CORPUS_PLACEHOLDER = "<corpus>";
 const EM_DASH = String.fromCharCode(0x2014);
 const SPEC_FILE_NAME = "sample-spec.md";
@@ -102,32 +101,6 @@ function handoffDocument(): string {
 
 function contractStrings(): string[] {
   return [HOLDING_RUNS_HEADER, ORPHANED_RUNS_HEADER, SLUG_HOLD_REASON, UNANSWERED_BRANCH_TAIL, FOLDER_CHANGED_SINCE_PLAN];
-}
-
-function sectionLines(document: string, marker: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(marker));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${marker} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
-}
-
-// Every code block of a section, in order, each as its lines between the fences.
-function exampleBlocks(lines: string[]): string[][] {
-  const blocks: string[][] = [];
-  let open = -1;
-  lines.forEach((line, index) => {
-    if (!line.startsWith(CODE_FENCE)) return;
-    if (open === -1) {
-      open = index;
-    } else {
-      blocks.push(lines.slice(open + 1, index));
-      open = -1;
-    }
-  });
-  return blocks;
 }
 
 // A project repository with one commit on main and a second branch "texts"; "feature" never exists,

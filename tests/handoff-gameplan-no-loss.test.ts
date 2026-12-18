@@ -11,6 +11,7 @@ import { initRepo, runGit } from "../src/git";
 import { createServer } from "../src/mcp-server";
 import { PHASE_HEADING_OUTSIDE_GAMEPLAN, PHASE_HEADING_PLACEMENT } from "../src/workflow/from-spec";
 import { SPEC_ARCHIVE_DIR, WORKFLOW_PHASE_DIR } from "../src/workflow/migration";
+import { exampleBlocks, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's plan and fix skills how workflow_migrate now reads a
 // spec's Gameplan, so it quotes the engine's own texts. This guard pins COVERAGE the handoff-run-spec
@@ -26,8 +27,6 @@ const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-GAMEPLAN-NO-LOSS.md");
 const GITIGNORE_PATH = join(REPO_ROOT, ".gitignore");
 const SHAPE_MARKER = "<!-- HANDOFF-GAMEPLAN-NO-LOSS-SHAPE -->";
 const SKILLS_MARKER = "<!-- HANDOFF-GAMEPLAN-NO-LOSS-SKILLS -->";
-const SECTION_HEADING_PREFIX = "## ";
-const EXAMPLE_FENCE = "````";
 const TASKS_HEADING = "## Tasks";
 const CORPUS_PLACEHOLDER = "<corpus>";
 const EM_DASH = String.fromCharCode(0x2014);
@@ -70,43 +69,6 @@ function tempDir(prefix: string): string {
 
 function handoffDocument(): string {
   return readFileSync(HANDOFF_PATH, "utf8");
-}
-
-// A section runs to the next "## " heading of the document; the phase-file example carries "## Tasks"
-// itself, so a heading inside an example block does not end the section.
-function sectionLines(document: string, marker: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(marker));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${marker} section`);
-  }
-  let insideExample = false;
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    if (line === EXAMPLE_FENCE) {
-      insideExample = !insideExample;
-    } else if (!insideExample && line.startsWith(SECTION_HEADING_PREFIX)) {
-      return lines.slice(start + 1, index);
-    }
-  }
-  return lines.slice(start + 1);
-}
-
-// The examples hold fenced commands themselves, so they are fenced with four backticks; every block
-// is its lines between two such fences, in order.
-function exampleBlocks(lines: string[]): string[][] {
-  const blocks: string[][] = [];
-  let open = -1;
-  lines.forEach((line, index) => {
-    if (line !== EXAMPLE_FENCE) return;
-    if (open === -1) {
-      open = index;
-    } else {
-      blocks.push(lines.slice(open + 1, index));
-      open = -1;
-    }
-  });
-  return blocks;
 }
 
 function shapeBlocks(): string[][] {

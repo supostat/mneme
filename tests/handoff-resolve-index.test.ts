@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatResolve, INDEX_CATCH_UP_ADVICE, INDEX_NOT_REBUILT_LABEL } from "../src/mcp-rendering";
+import { firstExampleBlock, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's dev, plan and fix skills what a staging_resolve result
 // looks like when the decision was committed but the index rebuild failed, so it quotes the engine's
@@ -13,8 +14,6 @@ import { formatResolve, INDEX_CATCH_UP_ADVICE, INDEX_NOT_REBUILT_LABEL } from ".
 const REPO_ROOT = join(import.meta.dir, "..");
 const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-RESOLVE-INDEX.md");
 const SHAPE_MARKER = "<!-- HANDOFF-RESOLVE-INDEX-SHAPE -->";
-const SECTION_HEADING_PREFIX = "## ";
-const CODE_FENCE = "```";
 const ACCEPTED_LINE = /^Accepted note (\S+); committed ([0-9a-f]{40})\.$/;
 
 function handoffDocument(): string {
@@ -23,26 +22,6 @@ function handoffDocument(): string {
 
 function contractStrings(): string[] {
   return [INDEX_NOT_REBUILT_LABEL, INDEX_CATCH_UP_ADVICE];
-}
-
-function shapeSectionLines(document: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(SHAPE_MARKER));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${SHAPE_MARKER} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
-}
-
-// The first code block of the shape section, between its opening and closing fence.
-function exampleBlock(sectionLines: string[]): string[] {
-  const open = sectionLines.findIndex((line) => line.startsWith(CODE_FENCE));
-  const close = sectionLines.findIndex((line, index) => index > open && line === CODE_FENCE);
-  if (open === -1 || close === -1) {
-    throw new Error("the shape section shows no example block");
-  }
-  return sectionLines.slice(open + 1, close);
 }
 
 describe("HANDOFF-RESOLVE-INDEX contract coverage", () => {
@@ -70,7 +49,7 @@ describe("HANDOFF-RESOLVE-INDEX contract coverage", () => {
   });
 
   test("the example block is exactly what formatResolve renders for an accepted note whose rebuild failed", () => {
-    const block = exampleBlock(shapeSectionLines(handoffDocument()));
+    const block = firstExampleBlock(sectionLines(handoffDocument(), SHAPE_MARKER));
     const accepted = ACCEPTED_LINE.exec(block[0] ?? "");
     if (accepted === null) {
       throw new Error("the example block does not open with an accepted-note line");

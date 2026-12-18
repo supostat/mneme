@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { CLIPPED_BODIES_COMPONENT } from "../src/doctor";
 import { STAGING_BODY_LABEL } from "../src/mcp-rendering";
 import { HARVEST_BODY_LIMIT_RULE } from "../src/workflow/harvest-artifacts";
+import { firstExampleBlock, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's dev, plan, fix, setup, design and grill-agent skills how a
 // harvest is refused, how a staged note is shown and how doctor names clipped notes, so it quotes the
@@ -15,8 +16,6 @@ import { HARVEST_BODY_LIMIT_RULE } from "../src/workflow/harvest-artifacts";
 const REPO_ROOT = join(import.meta.dir, "..");
 const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-NOTE-BODY.md");
 const STAGING_MARKER = "<!-- HANDOFF-BODY-STAGING -->";
-const SECTION_HEADING_PREFIX = "## ";
-const CODE_FENCE = "```";
 const NOTE_FENCE_BEGIN = /^----- BEGIN MNEME NOTE ([0-9a-f]{16}) -----$/;
 const ANCHORS_LINE_PREFIX = "anchors: ";
 
@@ -26,26 +25,6 @@ function handoffDocument(): string {
 
 function contractStrings(): string[] {
   return [HARVEST_BODY_LIMIT_RULE, STAGING_BODY_LABEL, CLIPPED_BODIES_COMPONENT];
-}
-
-function stagingSectionLines(document: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(STAGING_MARKER));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${STAGING_MARKER} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
-}
-
-// The first code block of the staging section, between its opening and closing fence.
-function exampleBlock(sectionLines: string[]): string[] {
-  const open = sectionLines.findIndex((line) => line.startsWith(CODE_FENCE));
-  const close = sectionLines.findIndex((line, index) => index > open && line === CODE_FENCE);
-  if (open === -1 || close === -1) {
-    throw new Error("the staging section shows no example block");
-  }
-  return sectionLines.slice(open + 1, close);
 }
 
 describe("HANDOFF-NOTE-BODY contract coverage", () => {
@@ -78,7 +57,7 @@ describe("HANDOFF-NOTE-BODY contract coverage", () => {
   });
 
   test("the example staging block puts the real body label between the metadata and the body", () => {
-    const block = exampleBlock(stagingSectionLines(handoffDocument()));
+    const block = firstExampleBlock(sectionLines(handoffDocument(), STAGING_MARKER));
     const nonce = NOTE_FENCE_BEGIN.exec(block[0] ?? "")?.[1];
     if (nonce === undefined) {
       throw new Error("the example block does not open with a note fence");

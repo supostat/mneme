@@ -23,6 +23,7 @@ import {
 } from "../src/workflow/spec-rendering";
 import { workflowSpecTool } from "../src/workflow/spec-tool";
 import type { WorkflowSpecArgs } from "../src/workflow/spec-tool";
+import { exampleBlocks, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's dev, map, resume and diary skills what the engine now
 // says about a run's spec, so it quotes the engine's own texts. This guard pins COVERAGE the
@@ -38,8 +39,6 @@ const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-RUN-SPEC.md");
 const GITIGNORE_PATH = join(REPO_ROOT, ".gitignore");
 const SHAPE_MARKER = "<!-- HANDOFF-RUN-SPEC-SHAPE -->";
 const SKILLS_MARKER = "<!-- HANDOFF-RUN-SPEC-SKILLS -->";
-const SECTION_HEADING_PREFIX = "## ";
-const CODE_FENCE = "```";
 const EM_DASH = String.fromCharCode(0x2014);
 const RUN_ID = "01ARZ3NDEKTSV4RRFFQ69G5FA0";
 const PLACEHOLDER_RUN_ID = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
@@ -122,32 +121,6 @@ function contractStrings(): string[] {
     BOTH_SELECTORS_TEXT,
     RUN_ID_INVALID_TEXT,
   ];
-}
-
-function sectionLines(document: string, marker: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(marker));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${marker} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
-}
-
-// Every code block of a section, in order, each as its lines between the fences.
-function exampleBlocks(lines: string[]): string[][] {
-  const blocks: string[][] = [];
-  let open = -1;
-  lines.forEach((line, index) => {
-    if (!line.startsWith(CODE_FENCE)) return;
-    if (open === -1) {
-      open = index;
-    } else {
-      blocks.push(lines.slice(open + 1, index));
-      open = -1;
-    }
-  });
-  return blocks;
 }
 
 async function migrate(corpus: Corpus, slug: string, specText: string): Promise<void> {

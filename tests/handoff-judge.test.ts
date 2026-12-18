@@ -11,6 +11,7 @@ import {
   JUDGE_UNAVAILABLE_LINE,
 } from "../src/mcp-rendering";
 import type { JudgeVerdict } from "../src/dedup-judge";
+import { exampleBlocks, sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's skills what the judge's line looks like on a staging card
 // and in the remember answer, so it quotes the engine's own texts. This guard pins COVERAGE the
@@ -21,8 +22,6 @@ import type { JudgeVerdict } from "../src/dedup-judge";
 const REPO_ROOT = join(import.meta.dir, "..");
 const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-JUDGE.md");
 const SHAPE_MARKER = "<!-- HANDOFF-JUDGE-SHAPE -->";
-const SECTION_HEADING_PREFIX = "## ";
-const CODE_FENCE = "```";
 const JUDGE_LINE = /^judge: (\w+) (\d\.\d\d)(.*)$/;
 const RECOMMENDS_TAIL = /^ — recommends supersede of (\S+)$/;
 const STAGED_LINE = /^Staged note (\S+) for human review\.$/;
@@ -34,32 +33,6 @@ function handoffDocument(): string {
 
 function contractStrings(): string[] {
   return [JUDGE_LINE_PREFIX, JUDGE_RECOMMENDS_SUFFIX, JUDGE_NOT_RECOMMENDED_SUFFIX, JUDGE_UNAVAILABLE_LINE, JUDGE_ADOPT_FLAG_PREFIX];
-}
-
-function shapeSectionLines(document: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(SHAPE_MARKER));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${SHAPE_MARKER} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
-}
-
-// Every code block of the shape section, in order, each as its lines between the fences.
-function exampleBlocks(sectionLines: string[]): string[][] {
-  const blocks: string[][] = [];
-  let open = -1;
-  sectionLines.forEach((line, index) => {
-    if (!line.startsWith(CODE_FENCE)) return;
-    if (open === -1) {
-      open = index;
-    } else {
-      blocks.push(sectionLines.slice(open + 1, index));
-      open = -1;
-    }
-  });
-  return blocks;
 }
 
 // A verdict whose chosen relation carries the quoted probability; the rest of the mass sits on an
@@ -102,7 +75,7 @@ describe("HANDOFF-JUDGE contract coverage", () => {
   });
 
   test("the first example block is exactly the three judge lines the real card renderer prints", () => {
-    const [cardBlock] = exampleBlocks(shapeSectionLines(handoffDocument()));
+    const [cardBlock] = exampleBlocks(sectionLines(handoffDocument(), SHAPE_MARKER));
     if (cardBlock === undefined || cardBlock.length !== 3) {
       throw new Error("the shape section's first block does not show exactly three judge lines");
     }
@@ -128,7 +101,7 @@ describe("HANDOFF-JUDGE contract coverage", () => {
   });
 
   test("the second example block is exactly what formatRemember prints for a recommending verdict", () => {
-    const [, rememberBlock] = exampleBlocks(shapeSectionLines(handoffDocument()));
+    const [, rememberBlock] = exampleBlocks(sectionLines(handoffDocument(), SHAPE_MARKER));
     const staged = STAGED_LINE.exec(rememberBlock?.[0] ?? "");
     const reading = READING_LINE.exec(rememberBlock?.[1] ?? "");
     if (staged === null || reading === null || reading[2] !== "supersedes") {

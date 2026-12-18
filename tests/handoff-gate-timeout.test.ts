@@ -9,6 +9,7 @@ import {
 } from "../src/workflow/phase-document";
 import { INCONCLUSIVE_DIRECTIVE_HEADER } from "../src/workflow/run-directives";
 import { INCONCLUSIVE_VERDICT } from "../src/workflow/run-executor";
+import { sectionLines } from "./handoff-document";
 
 // The handoff document tells the plugin's plan, migrate and dev skills how gate limits and
 // inconclusive gate runs behave, so it quotes the engine's own texts. A contract document that
@@ -20,7 +21,6 @@ import { INCONCLUSIVE_VERDICT } from "../src/workflow/run-executor";
 const REPO_ROOT = join(import.meta.dir, "..");
 const HANDOFF_PATH = join(REPO_ROOT, "docs", "HANDOFF-GATE-TIMEOUT.md");
 const LIMIT_MARKER = "<!-- HANDOFF-GATE-LIMIT -->";
-const SECTION_HEADING_PREFIX = "## ";
 // A fence opening that carries an info string: three backticks, then anything but a backtick.
 const INFO_STRING_FENCE = /^```[^`]+$/;
 
@@ -39,16 +39,6 @@ function contractStrings(): string[] {
     throw new Error("the inconclusive re-run bound is no longer where the guard reads it");
   }
   return [FENCE_INFO_STRING_PROBLEM, INCONCLUSIVE_DIRECTIVE_HEADER, INCONCLUSIVE_VERDICT, boundName];
-}
-
-function limitSectionLines(document: string): string[] {
-  const lines = document.split("\n");
-  const start = lines.findIndex((line) => line.includes(LIMIT_MARKER));
-  if (start === -1) {
-    throw new Error(`the handoff document has no ${LIMIT_MARKER} section`);
-  }
-  const end = lines.findIndex((line, index) => index > start && line.startsWith(SECTION_HEADING_PREFIX));
-  return lines.slice(start + 1, end === -1 ? lines.length : end);
 }
 
 describe("HANDOFF-GATE-TIMEOUT contract coverage", () => {
@@ -82,7 +72,7 @@ describe("HANDOFF-GATE-TIMEOUT contract coverage", () => {
   });
 
   test("the limit section's syntax example is a fence the real parser accepts", () => {
-    const example = limitSectionLines(handoffDocument()).find((line) => INFO_STRING_FENCE.test(line));
+    const example = sectionLines(handoffDocument(), LIMIT_MARKER).find((line) => INFO_STRING_FENCE.test(line));
     if (example === undefined) {
       throw new Error("the limit section shows no fence carrying an info string");
     }
