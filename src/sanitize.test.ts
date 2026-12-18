@@ -70,3 +70,33 @@ describe("sanitizeToolErrorMessage length cap", () => {
     expect(result.slice(0, SANITIZED_MESSAGE_MAX_LENGTH)).toBe("x".repeat(SANITIZED_MESSAGE_MAX_LENGTH));
   });
 });
+
+describe("sanitizeToolErrorMessage labels invisible characters line by line", () => {
+  const LINE_SEPARATOR = String.fromCodePoint(0x2028);
+
+  test("an anchor echoed in an error carries a label instead of the raw character", () => {
+    const message = `note 01ARZ3NDEKTSV4RRFFQ69G5FAV does not anchor src/a${LINE_SEPARATOR}b.ts`;
+
+    expect(sanitizeToolErrorMessage(message, context)).toBe(
+      "note 01ARZ3NDEKTSV4RRFFQ69G5FAV does not anchor src/a[U+2028]b.ts",
+    );
+  });
+
+  test("a multi-line error keeps its line feeds and labels the other characters", () => {
+    const message = `first line\nsecond ${String.fromCodePoint(0x0085)} line\r`;
+
+    expect(sanitizeToolErrorMessage(message, context)).toBe("first line\nsecond [U+0085] line[U+000D]");
+  });
+
+  test("a secret split by an invisible character is redacted whole", () => {
+    expect(sanitizeToolErrorMessage(`request rejected: token=abc${LINE_SEPARATOR}def invalid`, context)).toBe(
+      "request rejected: token=<redacted> invalid",
+    );
+  });
+
+  test("the labels count toward the cap: truncation comes after them", () => {
+    const result = sanitizeToolErrorMessage(LINE_SEPARATOR.repeat(600), context);
+
+    expect(result).toBe(`${"[U+2028]".repeat(SANITIZED_MESSAGE_MAX_LENGTH / 8)}…`);
+  });
+});

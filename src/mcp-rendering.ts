@@ -189,7 +189,7 @@ function formatReanchorRequest(request: ReanchorRequest, fence: NoteFence): stri
     fence.begin,
     `id: ${request.requestId}`,
     `re-anchor request for note ${request.targetId} (accept or reject only)`,
-    `anchor: ${request.oldAnchor} -> ${request.newAnchor}${score}`,
+    `anchor: ${neutralizeForResponse(request.oldAnchor)} -> ${neutralizeForResponse(request.newAnchor)}${score}`,
     `source: ${request.source}`,
     fence.end,
   ].join("\n");
@@ -200,7 +200,7 @@ function formatRetagRequest(request: RetagRequest, fence: NoteFence): string {
     fence.begin,
     `id: ${request.requestId}`,
     `retag request for note ${request.targetId} (accept or reject only)`,
-    `anchor -> tags: ${request.anchor} (a concept, not a path — accept moves it out of anchors into tags)`,
+    `anchor -> tags: ${neutralizeForResponse(request.anchor)} (a concept, not a path — accept moves it out of anchors into tags)`,
     fence.end,
   ].join("\n");
 }
@@ -245,19 +245,20 @@ function anchorWarnings(anchors: StagedAnchor[]): string[] {
 }
 
 function anchorWarning(anchor: StagedAnchor): string {
+  const path = neutralizeForResponse(anchor.path);
   if (anchor.liveness === "known-elsewhere") {
     return (
-      `warning: anchor ${anchor.path} lives on branch ${branchList(anchor.branches ?? [])}, not here; ` +
+      `warning: anchor ${path} lives on branch ${branchList(anchor.branches ?? [])}, not here; ` +
       "the note takes a moderate ranking penalty until the merge"
     );
   }
   if (anchor.liveness === "missing" && anchor.everExisted === false) {
     return (
-      `warning: anchor ${anchor.path} was never known to the project's git — likely a concept, not a ` +
+      `warning: anchor ${path} was never known to the project's git — likely a concept, not a ` +
       "file path; move it to tags or the note will sink in recall ranking"
     );
   }
-  return `warning: anchor ${anchor.path} is not tracked by the project's git, so this note will sink in recall ranking; fix the anchor before accepting it`;
+  return `warning: anchor ${path} is not tracked by the project's git, so this note will sink in recall ranking; fix the anchor before accepting it`;
 }
 
 // The cosine line first, the judge's line right after it when there is one: the curator reads the
@@ -270,7 +271,7 @@ export function formatDedupLines(dedup: DedupSummary): string[] {
 
 function formatAnchors(anchors: StagedAnchor[]): string {
   if (anchors.length === 0) return "anchors: (none)";
-  return `anchors: ${anchors.map((anchor) => `${anchor.path} [${anchor.liveness}]`).join(", ")}`;
+  return `anchors: ${anchors.map((anchor) => `${neutralizeForResponse(anchor.path)} [${anchor.liveness}]`).join(", ")}`;
 }
 
 export const INDEX_NOT_REBUILT_LABEL = "Index not rebuilt:";
@@ -329,7 +330,10 @@ export function formatMapList(result: MapListResult): string {
 export function formatMapAnchors(entries: MapAnchorsEntry[]): string {
   if (entries.length === 0) return MAP_EMPTY_LINE;
   return entries
-    .map((entry) => `${entry.id} [${entry.kind}] commit ${entry.commit} anchors: ${listOrNone(entry.anchors)}`)
+    .map(
+      (entry) =>
+        `${entry.id} [${entry.kind}] commit ${entry.commit} anchors: ${listOrNone(entry.anchors.map(neutralizeForResponse))}`,
+    )
     .join("\n");
 }
 
@@ -341,7 +345,7 @@ export function formatMapSection(section: MapSection): string {
     fence.begin,
     `id: ${section.frontmatter.id}`,
     `kind: ${section.frontmatter.kind}`,
-    `anchors: ${listOrNone(section.frontmatter.anchors)}`,
+    `anchors: ${listOrNone(section.frontmatter.anchors.map(neutralizeForResponse))}`,
     `depends_on: ${listOrNone(section.frontmatter.depends_on)}`,
     `terms: ${listOrNone(section.frontmatter.terms)}`,
     `commit: ${section.frontmatter.commit}`,
@@ -364,13 +368,19 @@ function formatOutcome(result: ResolveResult): string {
     return `Rejected the retire request for note ${result.noteId}; the note stays live.`;
   }
   if (result.outcome === "reanchored") {
-    return `Re-anchored note ${result.noteId}: ${result.oldAnchor} -> ${result.newAnchor}; committed ${result.commit}.`;
+    return (
+      `Re-anchored note ${result.noteId}: ${neutralizeForResponse(result.oldAnchor)} -> ` +
+      `${neutralizeForResponse(result.newAnchor)}; committed ${result.commit}.`
+    );
   }
   if (result.outcome === "reanchor_rejected") {
     return `Rejected the re-anchor request for note ${result.noteId}; the anchor stays as it is.`;
   }
   if (result.outcome === "retagged") {
-    return `Retagged note ${result.noteId}: ${result.anchor} moved from anchors to tags; committed ${result.commit}.`;
+    return (
+      `Retagged note ${result.noteId}: ${neutralizeForResponse(result.anchor)} moved from anchors to tags; ` +
+      `committed ${result.commit}.`
+    );
   }
   if (result.outcome === "retag_rejected") {
     return `Rejected the retag request for note ${result.noteId}; the anchor stays as it is.`;
@@ -408,7 +418,7 @@ export function formatSweepReport(report: SweepReport): string {
     lines.push("staged (review with staging_list, decide via staging_resolve):");
     for (const entry of report.staged) {
       lines.push(
-        `  ${entry.noteId} [${entry.type}]: ${entry.oldAnchor} -> ${entry.newAnchor} ` +
+        `  ${entry.noteId} [${entry.type}]: ${neutralizeForResponse(entry.oldAnchor)} -> ${neutralizeForResponse(entry.newAnchor)} ` +
           `(rename score ${entry.score}%) — request ${entry.requestId}`,
       );
     }
@@ -416,19 +426,25 @@ export function formatSweepReport(report: SweepReport): string {
   if (report.ambiguous.length > 0) {
     lines.push("ambiguous (pick the path yourself with anchor_repair):");
     for (const entry of report.ambiguous) {
-      lines.push(`  ${entry.noteId} [${entry.type}]: ${entry.oldAnchor} — candidates: ${candidateList(entry.candidates)}`);
+      lines.push(
+        `  ${entry.noteId} [${entry.type}]: ${neutralizeForResponse(entry.oldAnchor)} — candidates: ${candidateList(entry.candidates)}`,
+      );
     }
   }
   if (report.parked.length > 0) {
     lines.push("parked in a branch (alive — the merge brings it back; do not repair, do not retire):");
     for (const entry of report.parked) {
-      lines.push(`  ${entry.noteId} [${entry.type}]: ${entry.oldAnchor} — lives on: ${branchList(entry.branches)}`);
+      lines.push(
+        `  ${entry.noteId} [${entry.type}]: ${neutralizeForResponse(entry.oldAnchor)} — lives on: ${branchList(entry.branches)}`,
+      );
     }
   }
   if (report.unknownToGit.length > 0) {
     lines.push("unknown to git (a concept, not a path — a retag request is staged; review with staging_list):");
     for (const entry of report.unknownToGit) {
-      lines.push(`  ${entry.noteId} [${entry.type}]: ${entry.oldAnchor} -> tags — request ${entry.requestId}`);
+      lines.push(
+        `  ${entry.noteId} [${entry.type}]: ${neutralizeForResponse(entry.oldAnchor)} -> tags — request ${entry.requestId}`,
+      );
     }
   }
   if (report.untracked.length > 0) {
@@ -436,14 +452,14 @@ export function formatSweepReport(report: SweepReport): string {
       "untracked on disk (gitignored or never added — the ranking sinks it; track the file or move the anchor to tags):",
     );
     for (const entry of report.untracked) {
-      lines.push(`  ${entry.noteId} [${entry.type}]: ${entry.oldAnchor}`);
+      lines.push(`  ${entry.noteId} [${entry.type}]: ${neutralizeForResponse(entry.oldAnchor)}`);
     }
   }
   if (report.noSuccessor.length > 0) {
     lines.push("no successor (deleted outright — the knowledge may be gone with the file):");
     for (const entry of report.noSuccessor) {
       lines.push(
-        `  ${entry.noteId} [${entry.type}]: ${entry.oldAnchor} — consider note_retire { id: "${entry.noteId}", reason: "<...>" }`,
+        `  ${entry.noteId} [${entry.type}]: ${neutralizeForResponse(entry.oldAnchor)} — consider note_retire { id: "${entry.noteId}", reason: "<...>" }`,
       );
     }
   }
@@ -451,7 +467,7 @@ export function formatSweepReport(report: SweepReport): string {
 }
 
 function candidateList(candidates: ScoredCandidate[]): string {
-  return candidates.map((candidate) => `${candidate.path} (${candidate.score}%)`).join(", ");
+  return candidates.map((candidate) => `${neutralizeForResponse(candidate.path)} (${candidate.score}%)`).join(", ");
 }
 
 // Branch names are git refnames and may legally carry line/paragraph separators or control bytes
@@ -495,7 +511,7 @@ export function formatNoteShow(note: Note): string {
     fence.begin,
     `id: ${note.frontmatter.id}`,
     `type: ${note.frontmatter.type}`,
-    `anchors: ${note.frontmatter.anchors.join(", ")}`,
+    `anchors: ${note.frontmatter.anchors.map(neutralizeForResponse).join(", ")}`,
     `commit: ${note.frontmatter.commit}`,
     `${lifecycle}${note.body}`,
     fence.end,
