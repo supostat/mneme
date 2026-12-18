@@ -157,7 +157,7 @@ describe("resolve answers label the anchor they name", () => {
   });
 });
 
-describe("map_list labels section anchors and nothing else", () => {
+describe("map_list labels section anchors and terms", () => {
   const section: MapSection = {
     frontmatter: {
       id: "billing",
@@ -182,12 +182,24 @@ describe("map_list labels section anchors and nothing else", () => {
     ]);
   });
 
-  test("the whole-section form labels the anchors line, depends_on and terms stay byte for byte", () => {
+  test("the whole-section form labels the anchors line, clean depends_on and terms stay byte for byte", () => {
     const lines = linesOf(formatMapSection(section));
 
     expect(lines).toContain(`anchors: src/a.ts, ${LABELLED_ANCHOR}`);
     expect(lines).toContain("depends_on: orders");
     expect(lines).toContain("terms: invoice, ledger");
+    expectVisible(lines.join("\n"));
+  });
+
+  test("the whole-section form labels a term stored with an invisible character", () => {
+    const lines = linesOf(
+      formatMapSection({
+        ...section,
+        frontmatter: { ...section.frontmatter, terms: ["invoice", `in${RIGHT_TO_LEFT_OVERRIDE}voice`] },
+      }),
+    );
+
+    expect(lines).toContain("terms: invoice, in[U+202E]voice");
     expectVisible(lines.join("\n"));
   });
 });

@@ -918,6 +918,18 @@ describe("rebuild indexes map sections beside the notes", () => {
     });
   });
 
+  test("a section term stored with an invisible character enters map_fts as a visible label, clean terms as they are", async () => {
+    const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    const dirtyTerm = `in${String.fromCodePoint(0x202e)}voice`;
+    writeSection(corpus.mapDir, section({ id: "alpha", anchors: ["src/a.ts"], terms: ["ledger", dirtyTerm], commit }, "Alpha domain."));
+
+    await rebuild(rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() }));
+
+    const dump = JSON.parse(dumpMapIndex(corpus.indexPath)) as { sections: Array<{ id: string; body: string }> };
+    expect(dump.sections.map((entry) => [entry.id, entry.body])).toEqual([["alpha", "Alpha domain.\nledger\nin[U+202E]voice"]]);
+  });
+
   test("a directory anchor links the notes anchored to it or below it; a file anchor links by equality alone", async () => {
     const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
     const corpus = makeCorpus();
@@ -1073,6 +1085,21 @@ describe("rebuild indexes map sections beside the notes", () => {
     emptied.run("DELETE FROM fts_format");
     emptied.close();
     expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
+  });
+
+  test("indexNeedsRebuild: an index stamped 1, by the engine that wrote section terms raw, needs a rebuild", async () => {
+    const { projectRoot } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    const deps = rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() });
+    await rebuild(deps);
+
+    const previousEngineStamp = new Database(corpus.indexPath);
+    previousEngineStamp.run("UPDATE fts_format SET version = 1");
+    previousEngineStamp.close();
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
+
+    await rebuild(deps);
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(false);
   });
 
   test("indexNeedsRebuild: a complete index marked stale by a failed refresh needs a rebuild, and the rebuild clears the mark", async () => {

@@ -347,7 +347,7 @@ export function formatMapSection(section: MapSection): string {
     `kind: ${section.frontmatter.kind}`,
     `anchors: ${listOrNone(section.frontmatter.anchors.map(neutralizeForResponse))}`,
     `depends_on: ${listOrNone(section.frontmatter.depends_on)}`,
-    `terms: ${listOrNone(section.frontmatter.terms)}`,
+    `terms: ${listOrNone(section.frontmatter.terms.map(neutralizeForResponse))}`,
     `commit: ${section.frontmatter.commit}`,
     section.body,
     fence.end,

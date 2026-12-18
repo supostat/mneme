@@ -1101,6 +1101,47 @@ describe("compileRecallBundle map sections", () => {
     expect(recallEvents[0]!.domains).toEqual([]);
     expect((recallEvents[0]!.sections as Array<{ id: string; returned: boolean }>).map((section) => [section.id, section.returned])).toEqual([["payments", true]]);
   });
+
+  test("a term stored before map_put refused invisible characters rides the MAP block as a visible label", async () => {
+    const { projectRoot, commit } = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, bagClient());
+    const rightToLeftOverride = String.fromCodePoint(0x202e);
+    writeNote(deps, ulid(100), "pattern", "payment refund ledger reconciliation", ["src/a.ts"], commit);
+    writeMapSection(deps.corpus, {
+      frontmatter: {
+        id: "payments",
+        kind: "domain",
+        anchors: ["src/a.ts"],
+        depends_on: [],
+        terms: ["ledger", `in${rightToLeftOverride}voice`],
+        commit,
+      },
+      body: "Payments domain: refunds and ledgers.",
+    });
+
+    const bundle = await compileRecallBundle(deps, {
+      phaseDescription: "payment refund handling",
+      anchorPaths: ["src/a.ts"],
+      domains: [],
+      budget: 2000,
+    });
+
+    const text = formatRecallBundle(bundle);
+    const lines = text.split("\n");
+    const nonce = /^----- BEGIN MNEME MAP ([0-9a-f]{16}) -----$/.exec(lines[1]!)?.[1];
+    expect(nonce).toBeDefined();
+    expect(lines.slice(1, 9)).toEqual([
+      `----- BEGIN MNEME MAP ${nonce} -----`,
+      "id: payments",
+      "kind: domain",
+      `notes: ${ulid(100)}`,
+      "Payments domain: refunds and ledgers.",
+      "ledger",
+      "in[U+202E]voice",
+      `----- END MNEME MAP ${nonce} -----`,
+    ]);
+    expect(text).not.toContain(rightToLeftOverride);
+  });
 });
 
 describe("compileRecallBundle domain scope", () => {

@@ -58,10 +58,11 @@ export const INDEX_TABLES = [
   "map_deps",
   "fts_format",
 ] as const;
-// The shape of the FTS document a rebuild writes (ftsDocument). An index stamped with another
-// version, or with none, was built by an engine that wrote another shape, so indexNeedsRebuild
-// sends it through a rebuild before the first read instead of serving the old documents.
-export const FTS_DOCUMENT_VERSION = 1;
+// The shape of the FTS documents a rebuild writes (ftsDocument, mapFtsDocument). An index stamped
+// with another version, or with none, was built by an engine that wrote another shape, so
+// indexNeedsRebuild sends it through a rebuild before the first read instead of serving the old
+// documents. Version 2: a section's terms are neutralized.
+export const FTS_DOCUMENT_VERSION = 2;
 type VectorTable = "vec" | "map_vec";
 const VECTOR_TABLES: readonly VectorTable[] = ["vec", "map_vec"];
 const NOT_A_DATABASE_CODE = "SQLITE_NOTADB";
@@ -368,10 +369,11 @@ function ftsDocument(note: Note): string {
 }
 
 // A section's terms enter retrieval exactly as a note's tags do: appended to the FTS document, never
-// to the embedded body.
+// to the embedded body, and neutralized — recall and the phase bundle print this document, so a term
+// stored before map_put refused invisible characters reaches them only as a visible label.
 function mapFtsDocument(section: MapSection): string {
   const terms = section.frontmatter.terms;
-  return terms.length === 0 ? section.body : `${section.body}\n${terms.join("\n")}`;
+  return terms.length === 0 ? section.body : `${section.body}\n${terms.map(neutralizeForResponse).join("\n")}`;
 }
 
 function rankedByStaleness(note: Note): boolean {
