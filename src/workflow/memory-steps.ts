@@ -77,10 +77,10 @@ export async function compileRecallBundle(
   const survivors = recalled.notes.filter(passesRecallThreshold);
   const admitted: Array<{ recalled: RecalledNote; note: Note }> = [];
   for (const survivor of survivors) {
-    // The write-path curator set re-applied on read: a body accepted before a tightening (or edited
-    // on disk) must not ride the bundle into the agent context. The exclusion is loud — an event
-    // names the note and the offending token — never a silent drop.
-    const marker = findForbiddenMarkup(survivor.body);
+    // The write-path curator set re-applied on read: a body or a tag accepted before a tightening
+    // (or edited on disk) must not ride the bundle into the agent context. The exclusion is loud —
+    // an event names the note and the offending token — never a silent drop.
+    const marker = forbiddenMarkupOf(survivor);
     if (marker !== null) {
       deps.eventWriter.append({ type: "bundle_note_rejected", note_id: survivor.id, marker });
       continue;
@@ -103,6 +103,17 @@ export async function compileRecallBundle(
     degraded: recalled.degraded,
     gap: recalled.gap,
   };
+}
+
+// A tag is checked as the header prints it, neutralized: the check refuses an invisible character,
+// and a tag stored before the intake check refused one reaches the header only as its label, so it
+// must not exclude its note.
+function forbiddenMarkupOf(recalled: RecalledNote): string | null {
+  for (const printed of [recalled.body, ...recalled.tags.map(neutralizeForResponse)]) {
+    const marker = findForbiddenMarkup(printed);
+    if (marker !== null) return marker;
+  }
+  return null;
 }
 
 // Map sections first, then the notes, every block under one nonce, the gap notice last when there
@@ -196,7 +207,7 @@ async function buildBundleNote(
     type: note.frontmatter.type,
     body: recalled.body,
     anchors: note.frontmatter.anchors,
-    tags: note.frontmatter.tags ?? [],
+    tags: recalled.tags,
     // An anchor-neutral type's anchors (pattern, antipattern) are examples, not the application
     // site, so file-anchor overlap must not lift it in the bundle — it competes on body semantics
     // (recall's fused order) alone.

@@ -126,7 +126,17 @@ export interface RecallRendering {
   gap: boolean;
 }
 
+// The line that names a note's tags, in file order, each one neutralized; a note without tags gets
+// no line. The staging card and the recall block print the same line.
+export const TAGS_LINE_PREFIX = "tags: ";
+
+export function tagsLine(tags: string[]): string[] {
+  return tags.length > 0 ? [`${TAGS_LINE_PREFIX}${tags.map(neutralizeForResponse).join(", ")}`] : [];
+}
+
 // Map sections come BEFORE the notes: a section is the frame, the notes are the detail inside it.
+// A note's block carries its body exactly as its file holds it; its tags ride their own line right
+// after the id, never the body's tail.
 export function formatRecall(result: RecallRendering): string {
   if (result.notes.length === 0 && result.sections.length === 0) {
     const noMatch = result.degraded ? "No matching notes (recall ran in degraded mode)." : "No matching notes.";
@@ -136,7 +146,7 @@ export function formatRecall(result: RecallRendering): string {
   const fence = noteFence(nonce);
   const blocks = [
     ...result.sections.map((section) => renderMapSectionBlock(section, nonce)),
-    ...result.notes.map((note) => `${fence.begin}\nid: ${note.id}\n${note.body}\n${fence.end}`),
+    ...result.notes.map((note) => [fence.begin, `id: ${note.id}`, ...tagsLine(note.tags), note.body, fence.end].join("\n")),
   ];
   const header = result.degraded ? `${RETRIEVED_DATA_NOTICE} Recall ran in degraded mode.` : RETRIEVED_DATA_NOTICE;
   return appendGapNotice(`${header}\n${blocks.join("\n")}`, result.gap);
@@ -216,7 +226,7 @@ function formatStagingEntry(entry: StagingEntry, fence: NoteFence): string {
     `type: ${entry.type}`,
     ...formatDedupLines(entry.dedup),
     formatAnchors(entry.anchors),
-    ...(entry.tags.length > 0 ? [`tags: ${entry.tags.map(neutralizeForResponse).join(", ")}`] : []),
+    ...tagsLine(entry.tags),
     ...anchorWarnings(entry.anchors),
     ...pathlessNotice(entry.anchors),
     STAGING_BODY_LABEL,

@@ -30,6 +30,7 @@ export interface RecallDeps {
 export interface RecalledNote {
   id: string;
   body: string;
+  tags: string[];
   cosine: number | null;
   ftsRank: number | null;
   lowConfidence: boolean;
@@ -274,13 +275,13 @@ function runFusion(
   const vectorAttempted = queryVector !== undefined;
   const cosineRanks = queryVector === undefined ? new Map<string, CosineRank>() : rankCosine(deps.db, "vec", queryVector, scope);
   const metaById = readMeta(deps.db);
-  const bodyById = readBodies(deps.db, "fts");
+  const bodyById = readBodies(deps.db, "note_bodies");
   const decisions = fuseAndFill(
     assembleInputs(new Set([...ftsRanks.keys(), ...cosineRanks.keys()]), ftsRanks, cosineRanks, metaById, bodyById),
     DEFAULT_FUSION_PARAMS,
     budget,
   );
-  const notes = applyRecallThreshold(collectNotes(decisions, bodyById, ftsRanks, cosineRanks));
+  const notes = applyRecallThreshold(collectNotes(decisions, bodyById, readTags(deps.db), ftsRanks, cosineRanks));
   return { decisions, notes, cosineRanks, metaById, vectorAttempted, ms: deps.clock().getTime() - startedAt };
 }
 
@@ -304,10 +305,12 @@ function assembleInputs(
 }
 
 // An in-budget decision was admitted by the fill, which requires a non-null token estimate, which in
-// turn required the note's body row — so the body lookup here cannot miss.
+// turn required the note's body row — so the body lookup here cannot miss. A note without tags has
+// no row in note_tags.
 function collectNotes(
   decisions: FusionDecision[],
   bodyById: Map<string, string>,
+  tagsById: Map<string, string[]>,
   ftsRanks: Map<string, number>,
   cosineRanks: Map<string, CosineRank>,
 ): RecalledNote[] {
@@ -316,6 +319,7 @@ function collectNotes(
     .map((decision) => ({
       id: decision.id,
       body: bodyById.get(decision.id)!,
+      tags: tagsById.get(decision.id) ?? [],
       cosine: cosineRanks.get(decision.id)?.cosine ?? null,
       ftsRank: ftsRanks.get(decision.id) ?? null,
       lowConfidence: false,
@@ -515,9 +519,24 @@ function readSectionMeta(db: Database): Map<string, SectionMetaRow> {
   );
 }
 
-function readBodies(db: Database, table: FtsTable): Map<string, string> {
+// A note's body is its file's body (note_bodies), never its FTS document: the tags appended there
+// are for search, and a response prints them on their own line. A section's body is its FTS
+// document, terms included — that is what a MAP block prints.
+type BodyTable = "note_bodies" | "map_fts";
+
+function readBodies(db: Database, table: BodyTable): Map<string, string> {
   const rows = db.query(`SELECT id, body FROM ${table}`).all() as Array<{ id: string; body: string }>;
   return new Map(rows.map((row) => [row.id, row.body]));
+}
+
+function readTags(db: Database): Map<string, string[]> {
+  const rows = db.query("SELECT note_id, tag FROM note_tags ORDER BY note_id, position").all() as Array<{
+    note_id: string;
+    tag: string;
+  }>;
+  const tagsById = new Map<string, string[]>();
+  for (const row of rows) tagsById.set(row.note_id, [...(tagsById.get(row.note_id) ?? []), row.tag]);
+  return tagsById;
 }
 
 function linkedNoteIds(db: Database, sectionId: string): string[] {

@@ -8,12 +8,14 @@ import {
   formatMapSection,
   formatNoteShow,
   formatResolve,
+  formatRecall,
   formatStagingList,
   formatSweepReport,
 } from "./mcp-rendering";
 import { NOTE_TYPES } from "./note";
 import type { Note, NoteType } from "./note";
 import { containsControlOrInvisibleCharacterBesidesLineFeed } from "./response-text";
+import type { RecalledNote } from "./recall";
 import type { StagingEntry } from "./staging";
 
 // Every anchor below is built from code points: a raw invisible character typed into this file
@@ -101,6 +103,38 @@ describe("staging_list labels every anchor it prints", () => {
       "anchor -> tags: Multi[U+200B]Select (a concept, not a path — accept moves it out of anchors into tags)",
     );
     expectVisible(rendered);
+  });
+});
+
+function recalledNote(tags: string[]): RecalledNote {
+  return { id: NOTE_ID, body: "first body line\n  second body line ", tags, cosine: null, ftsRank: 1, lowConfidence: false };
+}
+
+function recallNoteBlock(tags: string[]): string[] {
+  const lines = linesOf(formatRecall({ notes: [recalledNote(tags)], sections: [], degraded: false, gap: false }));
+  const begin = lines.findIndex((line) => line.startsWith("----- BEGIN MNEME NOTE "));
+  const end = lines.findIndex((line) => line.startsWith("----- END MNEME NOTE "));
+  return lines.slice(begin + 1, end);
+}
+
+describe("recall prints a note's tags on their own line right after its id", () => {
+  test("a tagged note's block is the id, the tags line and then the body exactly as the note holds it", () => {
+    expect(recallNoteBlock(["soft-delete", "MultiSelect"])).toEqual([
+      `id: ${NOTE_ID}`,
+      "tags: soft-delete, MultiSelect",
+      "first body line",
+      "  second body line ",
+    ]);
+  });
+
+  test("a note without tags gets no tags line", () => {
+    expect(recallNoteBlock([])).toEqual([`id: ${NOTE_ID}`, "first body line", "  second body line "]);
+  });
+
+  test("a tag stored with an invisible character is printed as its label, a clean tag byte for byte", () => {
+    const block = recallNoteBlock([`alpha${LINE_SEPARATOR}beta`, "clean-tag"]);
+    expect(block[1]).toBe("tags: alpha[U+2028]beta, clean-tag");
+    expectVisible(block.join("\n"));
   });
 });
 

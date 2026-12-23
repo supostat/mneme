@@ -550,6 +550,29 @@ describe("compileRecallBundle pattern anchor decoupling", () => {
     expect(formatRecallBundle(bundle)).toContain("— tags: soft-delete, Tickets::FindSimilarGroup");
   });
 
+  test("a NOTE block holds the note's own body after its header and names each tag exactly once", async () => {
+    const { projectRoot, commit } = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, bagClient());
+    const body = "payment refund concept note\n  the second line keeps its indent ";
+    const tags = ["soft-delete", "Tickets::FindSimilarGroup"];
+    writeNote(deps, ulid(100), "decision", body, [], commit, tags);
+
+    const bundle = await compileRecallBundle(deps, {
+      phaseDescription: "payment refund handling",
+      anchorPaths: [],
+      domains: [],
+      budget: 2000,
+    });
+
+    const lines = formatRecallBundle(bundle).split("\n");
+    const header = lines.indexOf(`[decision] ${ulid(100)} — tags: soft-delete, Tickets::FindSimilarGroup`);
+    const end = lines.findIndex((line, index) => index > header && line.startsWith("----- END MNEME NOTE "));
+    expect(header).toBeGreaterThan(0);
+    expect(lines.slice(header + 1, end)).toEqual(body.split("\n"));
+    const block = lines.slice(header, end).join("\n");
+    for (const tag of tags) expect(block.split(tag).length - 1).toBe(1);
+  });
+
   test("a tag stored with a line separator rides the header as a label and no longer excludes its note", async () => {
     const { projectRoot, commit } = await buildProjectRepo();
     const deps = await makeDeps(projectRoot, bagClient());
@@ -619,6 +642,27 @@ describe("compileRecallBundle read-side sanitize", () => {
     expect(rejected[0]!.note_id).toBe(ulid(100));
     // findForbiddenMarkup names the matched token, which stops at the tag name's word boundary.
     expect(rejected[0]!.marker).toBe("<" + "/" + "inv" + "oke");
+  });
+
+  test("a clean body whose tag carries the NOTE end-fence label is excluded loudly, naming the label", async () => {
+    const { projectRoot, commit } = await buildProjectRepo();
+    const deps = await makeDeps(projectRoot, bagClient());
+    const endFenceLabel = "END" + " MNEME " + "NOTE";
+    writeNote(deps, ulid(100), "decision", "payment ledger reconciliation guide", ["src/a.ts"], commit, [endFenceLabel]);
+    writeNote(deps, ulid(101), "decision", "payment ledger reconciliation notes", ["src/a.ts"], commit);
+
+    const bundle = await compileRecallBundle(deps, {
+      phaseDescription: "payment ledger reconciliation",
+      anchorPaths: [],
+      domains: [],
+      budget: 100000,
+    });
+
+    expect(bundle.notes.map((note) => note.id)).toEqual([ulid(101)]);
+    const rejected = eventsOfType(deps, "bundle_note_rejected");
+    expect(rejected.length).toBe(1);
+    expect(rejected[0]!.note_id).toBe(ulid(100));
+    expect(rejected[0]!.marker).toBe(endFenceLabel);
   });
 });
 
@@ -1006,6 +1050,7 @@ describe("compileRecallBundle index tampering", () => {
     const index = new Database(deps.corpus.indexPath);
     index.run("UPDATE fts SET id = ? WHERE id = ?", ["../evil", ulid(100)]);
     index.run("UPDATE meta SET id = ? WHERE id = ?", ["../evil", ulid(100)]);
+    index.run("UPDATE note_bodies SET id = ? WHERE id = ?", ["../evil", ulid(100)]);
     index.close();
 
     await expect(

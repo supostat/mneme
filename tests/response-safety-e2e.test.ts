@@ -191,7 +191,7 @@ describe("text stored before the intake check reaches responses only as labels",
       expect(recalled.isError).toBe(false);
       const recalledLines = recalled.text.split("\n");
       expect(recalledLines).toContain(`id: ${noteId}`);
-      expect(recalledLines).toContain(PROBE_TAG_LABELLED);
+      expect(recalledLines).toContain(`tags: ${PROBE_TAG_LABELLED}`);
       expectNoRawProbeCharacter(recalled.text);
     },
     E2E_TIMEOUT_MS,

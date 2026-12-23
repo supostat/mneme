@@ -47,10 +47,12 @@ function buildIndex(rows: NoteRow[]): string {
   for (const statement of INDEX_SCHEMA_STATEMENTS) db.run(statement);
   const insertFts = db.query("INSERT INTO fts(id, body) VALUES (?, ?)");
   const insertMeta = db.query("INSERT INTO meta(id, type, staleness_boost) VALUES (?, ?, ?)");
+  const insertNoteBody = db.query("INSERT INTO note_bodies(id, body) VALUES (?, ?)");
   const insertVec = db.query("INSERT INTO vec(id, content_hash, embedding) VALUES (?, ?, ?)");
   for (const row of rows) {
     insertFts.run(row.id, row.body);
     insertMeta.run(row.id, "pattern", 0);
+    insertNoteBody.run(row.id, row.body);
     const vector = bagVector(row.body);
     insertVec.run(row.id, `hash-${row.id}`, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength));
   }

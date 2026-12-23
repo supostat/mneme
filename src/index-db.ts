@@ -374,9 +374,9 @@ function readEmbeddingCache(database: Database, model: string): Map<string, Uint
 const ANCHOR_NEUTRAL_STALENESS_BOOST = 0;
 
 // The FTS document is body plus tags: tags earn FTS rank (their only retrieval channel) while the
-// returned body — and the vector/dedup key — stays the pure note body. Tags enter neutralized: a
-// tag stored before the intake check refused invisible characters must not reach a response
-// through the FTS column.
+// returned body — read from note_bodies — and the vector/dedup key stay the pure note body. Tags
+// enter neutralized, as they did while responses printed this document: the document, and with it
+// every rank, stays what it was.
 function ftsDocument(note: Note): string {
   const tags = note.frontmatter.tags;
   return tags === undefined ? note.body : `${note.body}\n${tags.map(neutralizeForResponse).join("\n")}`;

@@ -237,6 +237,23 @@ describe("recall FTS regression", () => {
     expect(unrelated.returnedIds).toEqual([]);
   });
 
+  test("a note found by a tag term returns its file body and its tags in file order apart; an untagged note returns no tags", async () => {
+    const specs: NoteSpec[] = [
+      { id: ulid(0), body: "disabled means zero memberships", anchor: "", tags: ["soft-delete", "MultiSelect"] },
+      { id: ulid(1), body: "MultiSelect keeps disabled options visible", anchor: "src/select.ts" },
+    ];
+    const { indexPath, eventsDir } = await setupIndex(specs, offlineClient());
+
+    const result = await recall(openRecall(indexPath, eventsDir, offlineClient()), "MultiSelect", 10000, "tool-call", []);
+
+    const tagged = result.notes.find((note) => note.id === ulid(0))!;
+    expect(tagged.body).toBe("disabled means zero memberships");
+    expect(tagged.tags).toEqual(["soft-delete", "MultiSelect"]);
+    const untagged = result.notes.find((note) => note.id === ulid(1))!;
+    expect(untagged.body).toBe("MultiSelect keeps disabled options visible");
+    expect(untagged.tags).toEqual([]);
+  });
+
   test("fts operator characters in the query do not throw and still match", async () => {
     const specs: NoteSpec[] = [
       { id: ulid(0), body: "payments are reconciled nightly", anchor: "src/pay.ts" },
@@ -778,6 +795,18 @@ describe("recall candidate logging", () => {
     expect(candidate.token_est).toBe(estimateTokens(body));
   });
 
+  test("token_est of a tagged note is the estimate of its body alone, and a budget of exactly that estimate admits it", async () => {
+    const body = "payment refund ledger reconciliation nightly job";
+    const specs: NoteSpec[] = [{ id: ulid(0), body, anchor: "src/pay.ts", tags: ["ledger-tagging", "nightly-batch-window"] }];
+    const { indexPath, eventsDir } = await setupIndex(specs, bagOfWordsClient());
+
+    const result = await recall(openRecall(indexPath, eventsDir, bagOfWordsClient()), "payment refund", estimateTokens(body), "tool-call", []);
+
+    const candidate = candidatesOf(lastRecallEvent(eventsDir)).find((entry) => entry.id === ulid(0))!;
+    expect(candidate.token_est).toBe(estimateTokens(body));
+    expect(result.returnedIds).toEqual([ulid(0)]);
+  });
+
   test("timings carry three non-negative channel durations", async () => {
     const specs: NoteSpec[] = [{ id: ulid(0), body: "payment refund ledger", anchor: "src/pay.ts" }];
     const { indexPath, eventsDir } = await setupIndex(specs, bagOfWordsClient());
@@ -798,7 +827,7 @@ describe("recall candidate logging", () => {
     expect(Object.keys(result).sort()).toEqual(["degraded", "gap", "notes", "returnedIds", "sections"]);
     expect(result.notes.length).toBeGreaterThan(0);
     for (const note of result.notes) {
-      expect(Object.keys(note).sort()).toEqual(["body", "cosine", "ftsRank", "id", "lowConfidence"]);
+      expect(Object.keys(note).sort()).toEqual(["body", "cosine", "ftsRank", "id", "lowConfidence", "tags"]);
     }
   });
 

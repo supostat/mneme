@@ -439,7 +439,11 @@ cat "$EVENTS"/*.jsonl | jq -s 'group_by(.type) | map({type: .[0].type, count: le
 > top **20** notes in fused (pre-budget-cutoff) order. Each candidate records `id`, `type`,
 > `fts_rank`, `vector_rank`, `cosine`, `rrf`, `staleness_boost`, `token_est` and the `in_budget`
 > decision (`fts_rank` / `vector_rank` / `cosine` / `token_est` / `type` are null when a channel did
-> not rank the note or its body was absent). All other events are unchanged from v2.
+> not rank the note or its body was absent). `token_est` estimates the note's own body, without its
+> tags; engines before 0.1.27 estimated the body with the tags appended, so a tagged note's
+> `token_est` in their events is larger — the event's `mneme_version` tells the two apart, and
+> `replay.ts` takes the estimates from the log, so old decisions replay as they were. All other
+> events are unchanged from v2.
 
 > **Schema note (v4).** Three workflow-run event types are added — `workflow_run_started` (the run's
 > full phase-graph definition + branch anchor + recall config), `workflow_step_applied` (the fold
