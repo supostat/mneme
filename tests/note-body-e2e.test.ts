@@ -1,5 +1,6 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -11,10 +12,10 @@ import { EMBEDDING_DIMENSION, EMBEDDING_MODEL } from "../src/embeddings";
 import type { EmbeddingsClient } from "../src/embeddings";
 import { readEvents } from "../src/events";
 import { initRepo, runGit } from "../src/git";
-import { STAGING_BODY_LABEL } from "../src/mcp-rendering";
+import { STAGING_BODY_LABEL, TAGS_LINE_PREFIX } from "../src/mcp-rendering";
 import { createServer } from "../src/mcp-server";
 import type { CreateServerOptions } from "../src/mcp-server";
-import { MAX_BODY_CODE_POINTS, serializeNote } from "../src/note";
+import { MAX_BODY_CODE_POINTS, parseNote, serializeNote } from "../src/note";
 import { HARVEST_SOURCE } from "../src/workflow/harvest-artifacts";
 import { serializePhaseDocument } from "../src/workflow/phase-document";
 
@@ -24,6 +25,10 @@ import { serializePhaseDocument } from "../src/workflow/phase-document";
 // body clipped by an older harvest apart from that legitimate one. The only stand-in is the
 // embedder, and it is deterministic; the only seed is the older harvest's note and log line, a state
 // the current engine can no longer produce.
+//
+// The second block follows a tagged note with a multi-line body from remember through accept to the
+// recall answer and the phase bundle: both print the note file's body byte for byte and each tag once,
+// and so does recall over an index an engine before the body and tag tables left behind.
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const NOW = new Date("2026-10-21T10:00:00.000Z");
@@ -31,6 +36,11 @@ const fixedClock = () => NOW;
 const E2E_TIMEOUT_MS = 60000;
 const NOTE_FENCE_BEGIN = /^----- BEGIN MNEME NOTE ([0-9a-f]{16}) -----$/;
 const DECISION_PREFIX = 22;
+const NOTE_FENCE_END_PREFIX = "----- END MNEME NOTE ";
+const TAGGED_BODY = "Invoices close every order.  \nThe ledger keeps one row per invoice.";
+const TAGS = ["lockorder", "settlement-run"];
+const TAGS_LINE = `${TAGS_LINE_PREFIX}${TAGS.join(", ")}`;
+const OLDER_ENGINE_FTS_VERSION = 2;
 
 function ulid(n: number): string {
   return "01ARZ3NDEKTSV4RRFFQ69G5F" + CROCKFORD[Math.floor(n / 32) % 32]! + CROCKFORD[n % 32]!;
@@ -248,6 +258,125 @@ describe("a whole note body, end to end", () => {
       expect(clipped.detail.startsWith("1 active note(s) were clipped")).toBe(true);
       expect(clipped.detail.endsWith(`: ${legacyId}`)).toBe(true);
       expect(clipped.detail).not.toContain(stagedId);
+    },
+    E2E_TIMEOUT_MS,
+  );
+});
+
+interface AcceptedNote {
+  id: string;
+  fileBody: string;
+}
+
+async function acceptTaggedNote(session: Session): Promise<AcceptedNote> {
+  const staged = await call(session, "remember", {
+    type: "decision",
+    body: TAGGED_BODY,
+    anchors: ["src/a.ts"],
+    tags: TAGS,
+  });
+  const id = /^Staged note (\S+) for human review\.$/m.exec(staged.text)?.[1];
+  if (id === undefined) throw new Error(`could not read the staged id from: ${staged.text}`);
+  expect((await call(session, "staging_resolve", { id, decision: "accept" })).text).toContain(`Accepted note ${id}`);
+  const file = readFileSync(join(session.corpus.notesDir, `${id}.md`), "utf8");
+  return { id, fileBody: parseNote(file).body };
+}
+
+// The lines of a note block after the line that opens it, up to the block's END fence.
+function linesAfter(answer: string[], opening: string): string[] {
+  const start = answer.findIndex((line) => line.startsWith(opening));
+  const end = answer.findIndex((line, index) => index > start && line.startsWith(NOTE_FENCE_END_PREFIX));
+  if (start === -1 || end === -1) throw new Error(`no note block opens with ${opening}`);
+  return answer.slice(start + 1, end);
+}
+
+function occurrences(text: string, tag: string): number {
+  return text.split(tag).length - 1;
+}
+
+async function recalledBlock(session: Session, note: AcceptedNote): Promise<string[]> {
+  const recalled = await call(session, "recall", { query: TAGS[0]!, budget: 2000 });
+  expect(recalled.isError).toBe(false);
+  for (const tag of TAGS) {
+    expect(occurrences(recalled.text, tag)).toBe(1);
+  }
+  return linesAfter(recalled.text.split("\n"), `id: ${note.id}`);
+}
+
+function rewriteIndex(session: Session, statements: string[]): void {
+  const index = new Database(session.corpus.indexPath);
+  for (const statement of statements) {
+    index.run(statement);
+  }
+  index.close();
+}
+
+describe("a tagged note's own body, end to end", () => {
+  test(
+    "recall by a tag prints the tags line after the id, then the note file's body, each tag once",
+    async () => {
+      const session = await openSession();
+      const note = await acceptTaggedNote(session);
+
+      expect(await recalledBlock(session, note)).toEqual([TAGS_LINE, ...note.fileBody.split("\n")]);
+    },
+    E2E_TIMEOUT_MS,
+  );
+
+  test(
+    "the phase bundle prints the tags in the header alone and the note file's body under it",
+    async () => {
+      const session = await openSession();
+      const note = await acceptTaggedNote(session);
+      const phase = serializePhaseDocument({
+        id: "close-orders",
+        deps: [],
+        agentRole: "coder",
+        description: "invoices close every order in the ledger",
+        tasks: ["do the work"],
+        doneWhen: [{ kind: "executable", description: "green", command: "true", timeoutSeconds: null }],
+        knowledge: [],
+      });
+      await call(session, "workflow_start", {
+        phases: [phase],
+        steps: [{ id: "implement", max_attempts: 1, on_fail: { action: "escalate" } }],
+        max_iterations: 10,
+      });
+      const answer = (await call(session, "workflow_step", {})).text.split("\n");
+
+      const header = `[decision] ${note.id} `;
+      const headerLine = answer.find((line) => line.startsWith(header));
+      expect(headerLine).toBe(`[decision] ${note.id} — ${TAGS_LINE}`);
+      const body = linesAfter(answer, header);
+      expect(body).toEqual(note.fileBody.split("\n"));
+      for (const tag of TAGS) {
+        expect(occurrences([headerLine!, ...body].join("\n"), tag)).toBe(1);
+      }
+    },
+    E2E_TIMEOUT_MS,
+  );
+
+  test(
+    "recall over an older engine's index, first without the body and tag tables, then with stale rows, prints the file's body",
+    async () => {
+      const session = await openSession();
+      const note = await acceptTaggedNote(session);
+      const expected = [TAGS_LINE, ...note.fileBody.split("\n")];
+      expect(await recalledBlock(session, note)).toEqual(expected);
+
+      rewriteIndex(session, [
+        "DROP TABLE note_bodies",
+        "DROP TABLE note_tags",
+        `UPDATE fts_format SET version = ${OLDER_ENGINE_FTS_VERSION}`,
+      ]);
+      expect(await recalledBlock(session, note)).toEqual(expected);
+
+      rewriteIndex(session, [
+        "UPDATE note_bodies SET body = 'a body an older engine left behind'",
+        "DELETE FROM note_tags",
+        `UPDATE fts_format SET version = ${OLDER_ENGINE_FTS_VERSION}`,
+      ]);
+      expect(await recalledBlock(session, note)).toEqual(expected);
     },
     E2E_TIMEOUT_MS,
   );
