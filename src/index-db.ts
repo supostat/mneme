@@ -28,13 +28,18 @@ import { neutralizeForResponse } from "./response-text";
 // IF NOT EXISTS is what lets a rebuild open whatever is at the index path — a healthy index, an
 // empty file, a file with half the tables — and heal the schema in place instead of recreating the
 // file. The one state it cannot heal is a file that is not a database at all (see
-// openIndexForRebuild). The map tables mirror the note tables one for one: sections are a second
-// population with its own FTS document, its own staleness and its own vectors, so no note query
-// ever meets a section row — dedup's nearest neighbour, recall's note ranking and the doctor's
-// note counts keep their meaning by construction.
+// openIndexForRebuild). Map sections are a second population beside the notes, with their own FTS
+// document, their own staleness and their own vectors, so no note query ever meets a section row —
+// dedup's nearest neighbour, recall's note ranking and the doctor's note counts keep their meaning
+// by construction. A note also keeps its own body and its tags apart from its FTS document
+// (note_bodies, note_tags, the tags in file order): the FTS document is for search only, and a
+// response prints the note as its file holds it. A section has no such pair — its FTS document,
+// terms included, is what recall and the phase bundle print.
 export const INDEX_SCHEMA_STATEMENTS = [
   "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(id UNINDEXED, body, tokenize = 'porter unicode61')",
   "CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, type TEXT NOT NULL, staleness_boost REAL NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS note_bodies (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS note_tags (note_id TEXT NOT NULL, position INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, position))",
   "CREATE TABLE IF NOT EXISTS vec (id TEXT PRIMARY KEY, content_hash TEXT NOT NULL, embedding BLOB NOT NULL)",
   "CREATE TABLE IF NOT EXISTS index_config (embedding_model TEXT NOT NULL)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS map_fts USING fts5(id UNINDEXED, body, tokenize = 'porter unicode61')",
@@ -49,6 +54,8 @@ export const INDEX_SCHEMA_STATEMENTS = [
 export const INDEX_TABLES = [
   "fts",
   "meta",
+  "note_bodies",
+  "note_tags",
   "vec",
   "index_config",
   "map_fts",
@@ -58,11 +65,14 @@ export const INDEX_TABLES = [
   "map_deps",
   "fts_format",
 ] as const;
-// The shape of the FTS documents a rebuild writes (ftsDocument, mapFtsDocument). An index stamped
-// with another version, or with none, was built by an engine that wrote another shape, so
-// indexNeedsRebuild sends it through a rebuild before the first read instead of serving the old
-// documents. Version 2: a section's terms are neutralized.
-export const FTS_DOCUMENT_VERSION = 2;
+// The shape of what a rebuild writes: the FTS documents (ftsDocument, mapFtsDocument) and the
+// tables of note bodies and tags. An index stamped with another version, or with none, was built
+// by an engine that wrote another shape, so indexNeedsRebuild sends it through a rebuild before the
+// first read instead of serving what that engine left. Version 2: a section's terms are
+// neutralized. Version 3: note_bodies and note_tags. An engine of version 2 clears and refills only
+// the tables it knows, so an index it rebuilt holds every table while these two keep the rows of an
+// older rebuild — its stamp is the one sign of that.
+export const FTS_DOCUMENT_VERSION = 3;
 type VectorTable = "vec" | "map_vec";
 const VECTOR_TABLES: readonly VectorTable[] = ["vec", "map_vec"];
 const NOT_A_DATABASE_CODE = "SQLITE_NOTADB";
@@ -168,6 +178,8 @@ function replaceIndexContents(
 ): number {
   const insertFts = database.query("INSERT INTO fts(id, body) VALUES (?, ?)");
   const insertMeta = database.query("INSERT INTO meta(id, type, staleness_boost) VALUES (?, ?, ?)");
+  const insertNoteBody = database.query("INSERT INTO note_bodies(id, body) VALUES (?, ?)");
+  const insertNoteTag = database.query("INSERT INTO note_tags(note_id, position, tag) VALUES (?, ?, ?)");
   const insertMapFts = database.query("INSERT INTO map_fts(id, body) VALUES (?, ?)");
   const insertMapMeta = database.query("INSERT INTO map_meta(id, kind, staleness_boost) VALUES (?, ?, ?)");
   const insertLink = database.query("INSERT INTO map_links(section_id, note_id) VALUES (?, ?)");
@@ -180,6 +192,8 @@ function replaceIndexContents(
     contents.notes.forEach((note, index) => {
       insertFts.run(note.frontmatter.id, ftsDocument(note));
       insertMeta.run(note.frontmatter.id, note.frontmatter.type, contents.boosts[index]!);
+      insertNoteBody.run(note.frontmatter.id, note.body);
+      (note.frontmatter.tags ?? []).forEach((tag, position) => insertNoteTag.run(note.frontmatter.id, position, tag));
     });
     contents.sections.forEach((section, index) => {
       insertMapFts.run(section.frontmatter.id, mapFtsDocument(section));
@@ -602,16 +616,35 @@ export function nearestNeighbor(
   }
 }
 
+interface IndexDumpRow {
+  id: string;
+  type: string;
+  staleness_boost: number;
+  body: string;
+  note_body: string;
+}
+
+// The note population's determinism witness: every note with its FTS document (body), its own
+// body as the response prints it (note_body) and its tags in file order.
 export function dumpIndex(indexPath: string): string {
   const database = openReadOnlyDatabase(indexPath);
   try {
     const rows = database
       .query(
-        "SELECT meta.id AS id, meta.type AS type, meta.staleness_boost AS staleness_boost, fts.body AS body" +
-          " FROM meta JOIN fts ON fts.id = meta.id ORDER BY meta.id",
+        "SELECT meta.id AS id, meta.type AS type, meta.staleness_boost AS staleness_boost, fts.body AS body," +
+          " note_bodies.body AS note_body" +
+          " FROM meta JOIN fts ON fts.id = meta.id JOIN note_bodies ON note_bodies.id = meta.id ORDER BY meta.id",
       )
-      .all();
-    return JSON.stringify(rows);
+      .all() as IndexDumpRow[];
+    const tagRows = database
+      .query("SELECT note_id, tag FROM note_tags ORDER BY note_id, position")
+      .all() as Array<{ note_id: string; tag: string }>;
+    return JSON.stringify(
+      rows.map((row) => ({
+        ...row,
+        tags: tagRows.filter((tagRow) => tagRow.note_id === row.id).map((tagRow) => tagRow.tag),
+      })),
+    );
   } finally {
     database.close();
   }

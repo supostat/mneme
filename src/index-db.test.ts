@@ -1,10 +1,10 @@
 import { test, expect, describe } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGit, initRepo } from "./git";
-import { serializeNote } from "./note";
+import { parseNote, serializeNote } from "./note";
 import type { Note, NoteFrontmatter } from "./note";
 import { FTS_DOCUMENT_VERSION, rebuild, dumpIndex, dumpMapIndex, dumpVectors, indexNeedsRebuild, nearestNeighbor, openReadOnlyDatabase } from "./index-db";
 import type { RebuildDeps } from "./index-db";
@@ -177,8 +177,28 @@ describe("rebuild FTS and meta determinism", () => {
   });
 });
 
+interface NoteIndexRow {
+  id: string;
+  body: string;
+  note_body: string;
+  tags: string[];
+}
+
+function noteIndexRows(indexPath: string): NoteIndexRow[] {
+  return JSON.parse(dumpIndex(indexPath)) as NoteIndexRow[];
+}
+
+function rowCount(indexPath: string, table: "note_bodies" | "note_tags"): number {
+  const database = openReadOnlyDatabase(indexPath);
+  try {
+    return (database.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+  } finally {
+    database.close();
+  }
+}
+
 describe("rebuild FTS document with tags", () => {
-  test("tags are appended to the FTS document while the stored body column carries them after the body", async () => {
+  test("tags are appended to the FTS document while note_bodies keeps the plain body and note_tags the tags in file order", async () => {
     const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
     const corpus = makeCorpus();
     writeNote(
@@ -188,11 +208,38 @@ describe("rebuild FTS document with tags", () => {
 
     await rebuild(rebuildDeps({ indexPath: corpus.indexPath, notesDir: corpus.notesDir, mapDir: corpus.mapDir, commitIdentitiesDir: corpus.commitIdentitiesDir, projectRoot, embeddings: offlineClient() }));
 
-    const rows = JSON.parse(dumpIndex(corpus.indexPath)) as Array<{ id: string; body: string }>;
+    const rows = noteIndexRows(corpus.indexPath);
     expect(rows[0]!.body).toBe("plain body text\nMultiSelect\nlock ordering");
+    expect(rows[0]!.note_body).toBe("plain body text");
+    expect(rows[0]!.tags).toEqual(["MultiSelect", "lock ordering"]);
   });
 
-  test("a tag stored with a line separator enters the FTS document as a visible label", async () => {
+  test("a multi-line body with trailing spaces lands in note_bodies exactly as the note file parses", async () => {
+    const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    const multiLine = note({ id: ulid(0), anchors: ["src/a.ts"], tags: ["ledger"], commit }, "first line  \n\n  indented second line \nlast line");
+    writeNote(corpus.notesDir, multiLine);
+
+    await rebuild(rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() }));
+
+    const fromFile = parseNote(readFileSync(join(corpus.notesDir, `${ulid(0)}.md`), "utf8")).body;
+    expect(noteIndexRows(corpus.indexPath)[0]!.note_body).toBe(fromFile);
+  });
+
+  test("a note without tags writes its body and no row into note_tags", async () => {
+    const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    writeNote(corpus.notesDir, note({ id: ulid(0), anchors: ["src/a.ts"], commit }, "untagged body"));
+
+    await rebuild(rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() }));
+
+    const rows = noteIndexRows(corpus.indexPath);
+    expect(rows[0]!.note_body).toBe("untagged body");
+    expect(rows[0]!.tags).toEqual([]);
+    expect(rowCount(corpus.indexPath, "note_tags")).toBe(0);
+  });
+
+  test("a tag stored with a line separator enters the FTS document as a visible label and note_tags as the file holds it", async () => {
     const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
     const corpus = makeCorpus();
     const dirtyTag = `alpha${String.fromCodePoint(0x2028)}beta`;
@@ -200,8 +247,31 @@ describe("rebuild FTS document with tags", () => {
 
     await rebuild(rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() }));
 
-    const rows = JSON.parse(dumpIndex(corpus.indexPath)) as Array<{ id: string; body: string }>;
+    const rows = noteIndexRows(corpus.indexPath);
     expect(rows[0]!.body).toBe("plain body text\nalpha[U+2028]beta");
+    expect(rows[0]!.note_body).toBe("plain body text");
+    expect(rows[0]!.tags).toEqual([dirtyTag]);
+  });
+
+  test("a note removed from notes/ leaves neither its body nor its tags behind, and two rebuilds dump equal", async () => {
+    const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    writeNote(corpus.notesDir, note({ id: ulid(0), anchors: ["src/a.ts"], tags: ["kept"], commit }, "kept body"));
+    writeNote(corpus.notesDir, note({ id: ulid(1), anchors: ["src/a.ts"], tags: ["gone", "too"], commit }, "removed body"));
+    const deps = rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() });
+    await rebuild(deps);
+    expect(rowCount(corpus.indexPath, "note_bodies")).toBe(2);
+    expect(rowCount(corpus.indexPath, "note_tags")).toBe(3);
+
+    rmSync(join(corpus.notesDir, `${ulid(1)}.md`));
+    await rebuild(deps);
+    const first = dumpIndex(corpus.indexPath);
+    await rebuild(deps);
+
+    expect(dumpIndex(corpus.indexPath)).toBe(first);
+    expect(noteIndexRows(corpus.indexPath).map((row) => row.id)).toEqual([ulid(0)]);
+    expect(rowCount(corpus.indexPath, "note_bodies")).toBe(1);
+    expect(rowCount(corpus.indexPath, "note_tags")).toBe(1);
   });
 });
 
@@ -1100,6 +1170,33 @@ describe("rebuild indexes map sections beside the notes", () => {
 
     await rebuild(deps);
     expect(indexNeedsRebuild(corpus.indexPath)).toBe(false);
+  });
+
+  test("indexNeedsRebuild: an index without note_bodies or note_tags, or a complete one stamped 2 with a foreign body, needs a rebuild that restores the file's body", async () => {
+    const { projectRoot, commit } = await buildProjectRepo(["src/a.ts"]);
+    const corpus = makeCorpus();
+    writeNote(corpus.notesDir, note({ id: ulid(0), anchors: ["src/a.ts"], tags: ["ledger"], commit }, "the file's own body"));
+    const deps = rebuildDeps({ ...corpus, projectRoot, embeddings: offlineClient() });
+    await rebuild(deps);
+
+    for (const table of ["note_bodies", "note_tags"]) {
+      const withoutTable = new Database(corpus.indexPath);
+      withoutTable.run(`DROP TABLE ${table}`);
+      withoutTable.close();
+      expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
+      await rebuild(deps);
+      expect(indexNeedsRebuild(corpus.indexPath)).toBe(false);
+    }
+
+    const previousEngineRebuild = new Database(corpus.indexPath);
+    previousEngineRebuild.run("UPDATE note_bodies SET body = 'a body an older rebuild left'");
+    previousEngineRebuild.run("UPDATE fts_format SET version = 2");
+    previousEngineRebuild.close();
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(true);
+
+    await rebuild(deps);
+    expect(indexNeedsRebuild(corpus.indexPath)).toBe(false);
+    expect(noteIndexRows(corpus.indexPath)[0]!.note_body).toBe("the file's own body");
   });
 
   test("indexNeedsRebuild: a complete index marked stale by a failed refresh needs a rebuild, and the rebuild clears the mark", async () => {
